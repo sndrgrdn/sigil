@@ -1,0 +1,238 @@
+namespace sigil
+
+pub const PANEL_W: f32 = 660.0
+pub const PANEL_H: f32 = 432.0
+pub const HEADER_H: f32 = 46.0
+pub const COMPACT_H: f32 = HEADER_H
+pub const SECTION_H: f32 = 24.0
+pub const ROW_H: f32 = 34.0
+pub const FOOTER_H: f32 = 34.0
+pub const LIST_VIEW_H: f32 = 350.0
+pub const CALC_HERO_TOTAL_H: f32 = 80.0
+pub const PANEL_RADIUS: f32 = 10.0
+pub const ROW_RADIUS: f32 = 6.0
+pub const CARD_RADIUS: f32 = 7.0
+pub const PILL_RADIUS: f32 = 5.0
+pub const KEYCAP_RADIUS: f32 = 4.0
+
+@derive(Copy)
+pub struct FontSet {
+    pub ui_regular: u8
+    pub ui_medium: u8
+    pub ui_semibold: u8
+    pub mono: u8
+}
+
+pub fn FontSet.system() -> FontSet {
+    FontSet {
+        ui_regular: ui.FACE_REGULAR,
+        ui_medium: ui.FACE_MEDIUM,
+        ui_semibold: ui.FACE_SEMIBOLD,
+        mono: ui.FACE_TABULAR_MONO,
+    }
+}
+
+pub struct ThemePalette {
+    pub dark: bool
+    pub reduce_transparency: bool
+    pub base: u32
+    pub surface_top_hex: u32
+    pub surface_bottom_hex: u32
+    pub elevated: u32
+    pub overlay: u32
+    pub selected: u32
+    pub selected_hover_hex: u32
+    pub hover: u32
+    pub press_hex: u32
+    pub keycap_bg: u32
+    pub rim_hex: u32
+    pub live_rim_hex: u32
+    pub live_rim_a: f32
+    pub specular_a: f32
+    pub glass_top_a: f32
+    pub glass_bottom_a: f32
+    pub divider_hex: u32
+    pub keycap_border_hex: u32
+    pub focus_border_hex: u32
+    pub sel_border_hex: u32
+    pub accent_ink: u32
+    pub accent_fill: u32
+    pub running_dot: u32
+    pub stamp_ink: u32
+    pub primary: u32
+    pub secondary: u32
+    pub quiet: u32
+    pub faint: u32
+    pub scrim_a: f32
+}
+
+priv fn ThemePalette.dark(high_contrast: bool, reduce_transparency: bool = false) -> ThemePalette {
+    ThemePalette {
+        dark: true,
+        reduce_transparency: reduce_transparency,
+        base: 0x111111u32,
+        surface_top_hex: 0x141414u32,
+        surface_bottom_hex: 0x0C0C0Cu32,
+        elevated: 0x2A2A2Au32,
+        overlay: 0x141414u32,
+        selected: 0x252524u32,
+        selected_hover_hex: 0x2E2D2Du32,
+        hover: 0x1E1E1Du32,
+        press_hex: 0x272626u32,
+        keycap_bg: 0x1F1F1Eu32,
+        rim_hex: if high_contrast { 0x464644u32 } else { 0x262625u32 },
+        live_rim_hex: 0xEDECE7u32,
+        live_rim_a: if high_contrast { 0.24 } else { 0.095 },
+        specular_a: 0.028,
+        glass_top_a: 0.84,
+        glass_bottom_a: 0.90,
+        divider_hex: if high_contrast { 0x363634u32 } else { 0x1D1D1Du32 },
+        keycap_border_hex: if high_contrast { 0x464644u32 } else { 0x252524u32 },
+        focus_border_hex: if high_contrast { 0x686865u32 } else { 0x3A3A38u32 },
+        sel_border_hex: if high_contrast { 0x464644u32 } else { 0x222221u32 },
+        accent_ink: if high_contrast { 0xFF7887u32 } else { 0xFF5C6Eu32 },
+        accent_fill: 0xDC1F3Au32,
+        running_dot: 0x686868u32,
+        stamp_ink: 0xFFFFFFu32,
+        primary: 0xEDECE7u32,
+        secondary: 0xBDBCB8u32,
+        quiet: if high_contrast { 0xB5B4B0u32 } else { 0x9B9A96u32 },
+        faint: if high_contrast { 0x8E8E8Au32 } else { 0x686868u32 },
+        scrim_a: 0.42,
+    }
+}
+
+priv fn ThemePalette.light(high_contrast: bool, reduce_transparency: bool = false) -> ThemePalette {
+    ThemePalette {
+        dark: false,
+        reduce_transparency: reduce_transparency,
+        base: 0xF8F7F4u32,
+        surface_top_hex: 0xFBFAF8u32,
+        surface_bottom_hex: 0xF5F4F0u32,
+        elevated: 0xFFFFFFu32,
+        overlay: 0xFFFFFFu32,
+        selected: 0xE6E5E3u32,
+        selected_hover_hex: 0xDEDDDAu32,
+        hover: 0xEDECE9u32,
+        press_hex: 0xE5E4E1u32,
+        keycap_bg: 0xEAE9E6u32,
+        rim_hex: if high_contrast { 0xA8A7A2u32 } else { 0xE0DFDCu32 },
+        live_rim_hex: 0x141414u32,
+        live_rim_a: if high_contrast { 0.24 } else { 0.105 },
+        specular_a: 0.588,
+        glass_top_a: 0.88,
+        glass_bottom_a: 0.94,
+        divider_hex: if high_contrast { 0xC3C2BDu32 } else { 0xE9E8E5u32 },
+        keycap_border_hex: if high_contrast { 0xA8A7A2u32 } else { 0xDFDED9u32 },
+        focus_border_hex: if high_contrast { 0x8A8984u32 } else { 0xC5C4BFu32 },
+        sel_border_hex: if high_contrast { 0xA8A7A2u32 } else { 0xDDDCD8u32 },
+        accent_ink: if high_contrast { 0x9F1428u32 } else { 0xC41E35u32 },
+        accent_fill: 0xC81933u32,
+        running_dot: 0x6B6A65u32,
+        stamp_ink: 0xFFFFFFu32,
+        primary: 0x141414u32,
+        secondary: 0x4A4A47u32,
+        quiet: if high_contrast { 0x484844u32 } else { 0x61605Bu32 },
+        faint: if high_contrast { 0x6B6A65u32 } else { 0x8A8984u32 },
+        scrim_a: 0.16,
+    }
+}
+
+pub fn ThemePalette.for_appearance(pref: sigil.macos.Appearance) -> ThemePalette {
+    if pref.dark {
+        ThemePalette.dark(pref.increase_contrast, pref.reduce_transparency)
+    } else {
+        ThemePalette.light(pref.increase_contrast, pref.reduce_transparency)
+    }
+}
+
+pub struct Theme {
+    pub dark: bool
+    pub reduce_transparency: bool
+    pub palette: ThemePalette
+    pub base: ui.Color
+    pub surface_top: ui.Color
+    pub surface_bottom: ui.Color
+    pub surface_top_opaque: ui.Color
+    pub surface_bottom_opaque: ui.Color
+    pub elevated: ui.Color
+    pub overlay: ui.Color
+    pub scrim: ui.Color
+    pub selected: ui.Color
+    pub selected_hover: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    pub keycap_bg: ui.Color
+    pub accent_ink: ui.Color
+    pub accent_fill: ui.Color
+    pub focus_border: ui.Color
+    pub running_dot: ui.Color
+    pub rim: ui.Color
+    pub specular: ui.Color
+    pub row_sel_border: ui.Color
+    pub divider: ui.Color
+    pub keycap_border: ui.Color
+    pub stamp_ink: ui.Color
+    pub primary: ui.Color
+    pub secondary: ui.Color
+    pub quiet: ui.Color
+    pub faint: ui.Color
+}
+
+pub fn Theme.from_palette(p: ThemePalette) -> Theme {
+    let top_a = if p.reduce_transparency { 1.0 } else { p.glass_top_a }
+    let bot_a = if p.reduce_transparency { 1.0 } else { p.glass_bottom_a }
+    Theme {
+        dark: p.dark,
+        reduce_transparency: p.reduce_transparency,
+        palette: p.clone(),
+        base: ui.Color.from_rgb(p.base, 1.0),
+        surface_top: ui.Color.from_rgb(p.surface_top_hex, top_a),
+        surface_bottom: ui.Color.from_rgb(p.surface_bottom_hex, bot_a),
+        surface_top_opaque: ui.Color.from_rgb(p.surface_top_hex, 1.0),
+        surface_bottom_opaque: ui.Color.from_rgb(p.surface_bottom_hex, 1.0),
+        elevated: ui.Color.from_rgb(p.elevated, 1.0),
+        overlay: ui.Color.from_rgb(p.overlay, 1.0),
+        scrim: ui.Color.from_rgb(0x000000u32, p.scrim_a),
+        selected: ui.Color.from_rgb(p.selected, 1.0),
+        selected_hover: ui.Color.from_rgb(p.selected_hover_hex, 1.0),
+        hover: ui.Color.from_rgb(p.hover, 1.0),
+        press: ui.Color.from_rgb(p.press_hex, 1.0),
+        keycap_bg: ui.Color.from_rgb(p.keycap_bg, 1.0),
+        accent_ink: ui.Color.from_rgb(p.accent_ink, 1.0),
+        accent_fill: ui.Color.from_rgb(p.accent_fill, 1.0),
+        focus_border: ui.Color.from_rgb(p.focus_border_hex, 1.0),
+        running_dot: ui.Color.from_rgb(p.running_dot, 1.0),
+        rim: ui.Color.from_rgb(p.rim_hex, 1.0),
+        specular: ui.Color.from_rgb(0xFFFFFFu32, p.specular_a),
+        row_sel_border: ui.Color.from_rgb(p.sel_border_hex, 1.0),
+        divider: ui.Color.from_rgb(p.divider_hex, 1.0),
+        keycap_border: ui.Color.from_rgb(p.keycap_border_hex, 1.0),
+        stamp_ink: ui.Color.from_rgb(p.stamp_ink, 1.0),
+        primary: ui.Color.from_rgb(p.primary, 1.0),
+        secondary: ui.Color.from_rgb(p.secondary, 1.0),
+        quiet: ui.Color.from_rgb(p.quiet, 1.0),
+        faint: ui.Color.from_rgb(p.faint, 1.0),
+    }
+}
+
+pub fn Theme.dark(high_contrast: bool) -> Theme {
+    Theme.from_palette(ThemePalette.dark(high_contrast, false))
+}
+
+pub fn Theme.for_appearance(pref: sigil.macos.Appearance) -> Theme {
+    Theme.from_palette(ThemePalette.for_appearance(pref))
+}
+
+pub fn Theme.glass_knobs(t: Theme) -> ui.GlassKnobs {
+    // Keep frost_opacity > 0.002 so pkg/ui shell_mac.m apply_glass hides content_bg and clips corner_radius.
+    ui.GlassKnobs {
+        glass_opacity: 0.0,
+        frost_opacity: if t.reduce_transparency { 0.003 } else { 1.0 },
+        tint_alpha: 0.0,
+        corner_radius: PANEL_RADIUS,
+        tint_rgb: 0u32,
+        style: .Regular,
+        appearance: if t.dark { .Dark } else { .Light },
+    }
+}

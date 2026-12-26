@@ -1,0 +1,9 @@
+Workspace {
+    toolchain: "0.0.23"
+    members: [
+        "pkg/sigil/core",
+        "pkg/sigil/store",
+        "pkg/sigil/macos",
+        "apps/sigil",
+    ]
+}

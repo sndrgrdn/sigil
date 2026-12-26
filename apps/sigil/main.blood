@@ -1,0 +1,1279 @@
+namespace sigil
+
+priv const HOTKEY_TOGGLE_ID: u32 = 1u32
+priv const HOTKEY_SPACE_CODE: u32 = 49u32
+priv const POLL_INTERVAL_MS: i64 = 500i64
+priv const VERTICAL_SNAP_THRESHOLD_PT: f32 = 14.0
+
+@derive(Copy, Eq)
+priv enum InitialScreen {
+    CalcHistory,
+    EmojiPicker,
+}
+
+priv struct LaunchArgs {
+    start_visible: bool
+    screenshot_path: Option<str>
+    initial_query: Option<str>
+    db_path: Option<str>
+    open_actions: bool
+    initial_scope: sigil.core.ScopeFilter
+    seed_demo: bool
+    initial_screen: Option<InitialScreen>
+    force_light: bool
+    diff_expected: Option<str>
+    diff_actual: Option<str>
+    diff_tol: u8
+    bench_open: bool
+}
+
+priv fn parse_args(args: [str]) -> LaunchArgs {
+    let start_visible = false
+    let screenshot_path: Option<str> = .None
+    let initial_query: Option<str> = .None
+    let db_path: Option<str> = .None
+    let open_actions = false
+    let initial_scope = sigil.core.ScopeFilter.All
+    let seed_demo = false
+    let initial_screen: Option<InitialScreen> = .None
+    let force_light = false
+    let diff_expected: Option<str> = .None
+    let diff_actual: Option<str> = .None
+    let diff_tol: u8 = 2u8
+    let bench_open = false
+    let i = 0u64
+    let n = args.len()
+    while i < n {
+        let a = args[i]
+        if a == "--show" {
+            start_visible = true
+        } else if a == "--actions" {
+            open_actions = true
+        } else if a == "--seed-demo" {
+            seed_demo = true
+        } else if a == "--calc-history" {
+            initial_screen = .Some(.CalcHistory)
+        } else if a == "--emoji-picker" {
+            initial_screen = .Some(.EmojiPicker)
+        } else if a == "--bench-open" {
+            bench_open = true
+        } else if a == "--diff-png" && i + 2u64 < n {
+            i += 1u64
+            diff_expected = .Some(args[i].clone())
+            i += 1u64
+            diff_actual = .Some(args[i].clone())
+        } else if a == "--diff-tol" && i + 1u64 < n {
+            i += 1u64
+            let parsed: Option<u64> = try { std.num.parse_u64(args[i])? }
+            if parsed is .Some(v) && v <= 255u64 {
+                diff_tol = v.to_u8()
+            }
+        } else if a == "--light" {
+            force_light = true
+        } else if a == "--screenshot" && i + 1u64 < n {
+            i += 1u64
+            screenshot_path = .Some(args[i].clone())
+        } else if a == "--query" && i + 1u64 < n {
+            i += 1u64
+            initial_query = .Some(args[i].clone())
+        } else if a == "--db" && i + 1u64 < n {
+            i += 1u64
+            db_path = .Some(args[i].clone())
+        } else if a == "--scope" && i + 1u64 < n {
+            i += 1u64
+            let val = args[i]
+            if val == "apps" {
+                initial_scope = .Applications
+            } else if val == "cmds" {
+                initial_scope = .Commands
+            }
+        }
+        i += 1u64
+    }
+    LaunchArgs {
+        start_visible: start_visible,
+        screenshot_path: screenshot_path,
+        initial_query: initial_query,
+        db_path: db_path,
+        open_actions: open_actions,
+        initial_scope: initial_scope,
+        seed_demo: seed_demo,
+        initial_screen: initial_screen,
+        force_light: force_light,
+        diff_expected: diff_expected,
+        diff_actual: diff_actual,
+        diff_tol: diff_tol,
+        bench_open: bench_open,
+    }
+}
+
+priv fn now_epoch_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000i64
+}
+
+priv fn build_calc_context() -> sigil.core.CalcContext needs { std.sys.Clock, std.sys.Fs } {
+    let wall_ns = std.time.wall_ns()
+    let now_secs = wall_ns / 1_000_000_000i64
+    let ts = std.time.Timestamp { ns: wall_ns }
+    let local_off: i32 = match try { std.sys.Clock.zone_offset(ts)? } {
+        .Ok(off) => off.to_i32(),
+        .Err(_) => 0i32,
+    }
+    let ianas: Vec<str> = [
+        "UTC",
+        "Asia/Tokyo",
+        "America/New_York",
+        "America/Los_Angeles",
+        "America/Chicago",
+        "Europe/London",
+        "Europe/Berlin",
+        "Europe/Paris",
+        "Europe/Amsterdam",
+    ]
+    let rules = sigil.store.load_timezone_rules(ianas.view_of(), now_secs)
+    sigil.core.CalcContext {
+        now_unix_secs: now_secs,
+        local_offset_secs: local_off,
+        zones: rules,
+        currency: sigil.core.CurrencyTable.default_fallback(),
+    }
+}
+
+priv fn maybe_refresh_dynamic_tz(mut s: AppState) needs { std.sys.Clock, std.sys.Fs } {
+    let needed = sigil.core.extract_tz_names_needed(s.launcher.query)
+    if needed.is_empty() {
+        return
+    }
+    let missing: Vec<str> = []
+    for i in 0u64..needed.len() {
+        let iana = needed[i]
+        let has = for j in 0u64..s.launcher.calc_context.zones.len() {
+            if s.launcher.calc_context.zones[j].iana == iana { break true }
+        } else {
+            false
+        }
+        if !has {
+            missing.push(iana.clone())
+        }
+    }
+    if !missing.is_empty() {
+        let now_secs = std.time.wall_ns() / 1_000_000_000i64
+        s.launcher.set_now_unix_secs(now_secs)
+        let extra_rules = sigil.store.load_timezone_rules(missing.view_of(), now_secs)
+        if !extra_rules.is_empty() {
+            s.launcher.add_tz_rules(extra_rules)
+        }
+    }
+}
+
+priv fn clear_app_icons(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
+    let vals = s.app_icons.values_view()
+    for i in 0u64..vals.len() {
+        sh.release_image(vals[i])
+    }
+    s.app_icons.clear()
+}
+
+priv fn prepare_visible_app_icons(mut s: AppState, mut sh: ui.Window, max_uploads: u64) needs { ui.WindowHost, sigil.macos.MacApps, sigil.macos.MacSys } {
+    if s.launcher.is_compact() {
+        return
+    }
+    let scale = sigil.macos.backing_scale()
+    if s.app_icon_scale != scale {
+        if !s.app_icons.is_empty() {
+            clear_app_icons(mut s, mut sh)
+        }
+        s.app_icon_scale = scale
+    }
+    let total = s.launcher.display_rows.len()
+    if total == 0u64 {
+        return
+    }
+    let uploaded = 0u64
+    let at = s.list.shown()
+    let scan_start = if at.first < total { at.first } else { 0u64 }
+    let scan_end = if at.end + 12u64 < total { at.end + 12u64 } else { total }
+    for i in scan_start..scan_end {
+        if uploaded >= max_uploads {
+            break
+        }
+        if s.launcher.display_rows[i] is .Entry { hit_index, .. } {
+            let .Some(hit) = s.launcher.results.get_view(hit_index) else {
+                continue
+            }
+            let .Some(item) = s.launcher.catalog.get_view(hit.entry_index) else {
+                continue
+            }
+            if !(item.kind is .Application) || item.path.is_empty() {
+                continue
+            }
+            let app_path = item.path.to_owned()
+            if s.app_icons.contains_str(app_path) {
+                continue
+            }
+            if sigil.macos.draw_app_icon(app_path, 20.0, scale) is .Some(ic) {
+                let id = sh.upload_image(ic.rgba.view_of(), ic.side, ic.side)
+                s.app_icons.insert(move app_path, id)
+                uploaded += 1u64
+            }
+        }
+    }
+}
+
+priv fn target_panel_height(l: sigil.core.Launcher) -> f32 {
+    if l.is_compact() { COMPACT_H } else { PANEL_H }
+}
+
+priv fn clamp_top_y(top_y: f32, vis_y: f32, vis_h: f32) -> f32 {
+    let min_top = vis_y + PANEL_H + 12.0
+    let max_top = vis_y + vis_h - 12.0
+    if max_top < min_top {
+        max_top
+    } else {
+        std.f32.clamp(top_y, min_top, max_top)
+    }
+}
+
+priv fn snap_vertical_top_y(raw_top_y: f32, vis_y: f32, vis_h: f32) -> (f32, i8) {
+    let stops: [f32; 3] = [
+        vis_y + vis_h * 0.82,
+        vis_y + vis_h * 0.72,
+        vis_y + (vis_h + PANEL_H) * 0.5,
+    ]
+    let best_idx: i8 = -1i8
+    let best_dist: f32 = VERTICAL_SNAP_THRESHOLD_PT + 1.0
+    let best_y = raw_top_y
+    for i in 0u64..3u64 {
+        let d = std.f32.abs(raw_top_y - stops[i])
+        if d <= VERTICAL_SNAP_THRESHOLD_PT && d < best_dist {
+            best_dist = d
+            best_y = stops[i]
+            best_idx = i.to_i8()
+        }
+    }
+    (clamp_top_y(best_y, vis_y, vis_h), best_idx)
+}
+
+priv fn top_y_for_vertical_position(pos: f32, vis_y: f32, vis_h: f32) -> f32 {
+    let clamped = sigil.core.clamp_vertical_position(pos)
+    let raw_top = vis_y + vis_h * (1.0 - clamped)
+    clamp_top_y(raw_top, vis_y, vis_h)
+}
+
+priv fn place_on_active_display(mut sh: ui.Window, panel_h: f32, vertical_position: f32) needs { ui.WindowHost } {
+    let .Some(d) = sh.display_at_pointer() else {
+        return
+    }
+    let vis = d.visible_rect()
+    let x = std.f32.round(vis.x + (vis.w - PANEL_W) * 0.5)
+    let top_y = top_y_for_vertical_position(vertical_position, vis.y, vis.h)
+    let y = std.f32.round(top_y - panel_h)
+    let _ = sh.set_panel_origin(x, y)
+}
+
+priv fn sync_panel_height(
+    mut s: AppState,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<sigil.core.Input>,
+) needs { ui.WindowHost, sigil.macos.MacSys } {
+    let want = target_panel_height(s.launcher)
+    if std.f32.abs(want - s.current_h) < 0.5 {
+        return
+    }
+    s.current_h = want
+    sh.set_logical_size(PANEL_W.to_u32(), want.to_u32())
+    scene.input_with(mut s, ui.Input.Resize { width: PANEL_W, height: want }, sigil_draw, sigil_on)
+    if !s.headless {
+        sigil.macos.style_panel_border(s.theme.palette.live_rim_hex, s.theme.palette.live_rim_a, PANEL_RADIUS)
+    }
+    scene.invalidate()
+}
+
+priv fn persist_vertical_position(
+    move store_opt: Option<sigil.store.Store>,
+    db_path: str,
+    pos: f32,
+) -> Option<sigil.store.Store> needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    match move store_opt {
+        .Some(st) => {
+            st.set_clock_wall_ns(std.time.wall_ns())
+            let r: Result<(), sigil.store.Error> = try { st.save_vertical_position(pos)? }
+            finalize_store_write(move st, db_path, r)
+        }
+        .None => .None,
+    }
+}
+
+priv fn handle_pending_drag(
+    mut s: AppState,
+    mut sh: ui.Window,
+    move store_opt: Option<sigil.store.Store>,
+    db_path: str,
+) -> Option<sigil.store.Store> needs { ui.WindowHost, sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let .Some(phase) = std.mem.take(mut s.pending_drag) else {
+        return move store_opt
+    }
+    let .Some(d) = sh.display_at_pointer() else {
+        s.drag_active = false
+        s.drag_last_snap = -1i8
+        let _ = sh.set_cursor(.Default)
+        return move store_opt
+    }
+    let vis = d.visible_rect()
+    let x = std.f32.round(vis.x + (vis.w - PANEL_W) * 0.5)
+    let cur_store = move store_opt
+
+    if phase == 0u8 {
+        s.drag_active = true
+        s.drag_start_mouse_y = sigil.macos.mouse_screen_y()
+        s.drag_start_top_y = top_y_for_vertical_position(s.vertical_position, vis.y, vis.h)
+        s.drag_last_snap = -1i8
+        let _ = sh.set_cursor(.ResizeNS)
+    } else if phase == 1u8 {
+        if s.drag_active {
+            let delta_y = sigil.macos.mouse_screen_y() - s.drag_start_mouse_y
+            let (snapped_top, snap_idx) = snap_vertical_top_y(s.drag_start_top_y + delta_y, vis.y, vis.h)
+            if snap_idx >= 0i8 && snap_idx != s.drag_last_snap {
+                let _ = sh.haptic(ui.HAPTIC_GENERIC)
+            }
+            s.drag_last_snap = snap_idx
+            let _ = sh.set_panel_origin(x, std.f32.round(snapped_top - s.current_h))
+        }
+    } else if phase == 2u8 {
+        let delta_y = sigil.macos.mouse_screen_y() - s.drag_start_mouse_y
+        let (snapped_top, _) = snap_vertical_top_y(s.drag_start_top_y + delta_y, vis.y, vis.h)
+        let _ = sh.set_panel_origin(x, std.f32.round(snapped_top - s.current_h))
+        let next_pos = sigil.core.clamp_vertical_position((vis.y + vis.h - snapped_top) / vis.h)
+        s.vertical_position = next_pos
+        cur_store = persist_vertical_position(move cur_store, db_path, next_pos)
+        s.drag_active = false
+        s.drag_last_snap = -1i8
+        let _ = sh.set_cursor(.Default)
+    } else if phase == 3u8 {
+        let def_pos = sigil.core.DEFAULT_VERTICAL_POSITION
+        s.vertical_position = def_pos
+        place_on_active_display(mut sh, s.current_h, def_pos)
+        let _ = sh.haptic(ui.HAPTIC_GENERIC)
+        cur_store = persist_vertical_position(move cur_store, db_path, def_pos)
+        s.drag_active = false
+        s.drag_last_snap = -1i8
+        let _ = sh.set_cursor(.Default)
+    }
+    move cur_store
+}
+
+priv fn resolve_home_path(override_path: Option<str>, rel: str) -> Option<str> needs { std.sys.Env } {
+    if override_path is .Some(p) {
+        return .Some(p.clone())
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else {
+        return .None
+    }
+    if home.is_empty() {
+        return .None
+    }
+    .Some(std.path.join(home, rel))
+}
+
+priv fn register_toggle_hotkey(mut sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let _ = sh.unregister_hotkey(HOTKEY_TOGGLE_ID)
+    sh.register_hotkey(HOTKEY_TOGGLE_ID, HOTKEY_SPACE_CODE, ui.Mods { cmd: true })
+}
+
+priv fn rebuild_catalog(cached_apps: [sigil.core.CatalogItem]) -> Vec<sigil.core.CatalogItem> {
+    let builtins = sigil.core.builtin_items()
+    let items: Vec<sigil.core.CatalogItem> = Vec.with_capacity(cached_apps.len() + builtins.len())
+    for i in 0u64..cached_apps.len() {
+        items.push(cached_apps[i].clone())
+    }
+    for b in move builtins {
+        items.push(move b)
+    }
+    items
+}
+
+priv fn seed_demo_snapshot(now_ms: i64) -> sigil.core.PersonalizationSnapshot {
+    let now_sec = now_ms.to_f64() / 1000.0
+    let hot_anchor = sigil.core.frecency_visit(now_sec, now_sec)
+    let warm_anchor = sigil.core.frecency_visit(now_sec - 86400.0, now_sec)
+    sigil.core.PersonalizationSnapshot {
+        frecency: [
+            sigil.core.FrecencyRecord { entry_id: "app:com.apple.Safari", anchor: hot_anchor, opened_at_ms: now_ms },
+            sigil.core.FrecencyRecord { entry_id: "app:com.apple.Terminal", anchor: warm_anchor, opened_at_ms: now_ms - 60_000i64 },
+        ],
+        learned: [
+            sigil.core.LearnedTerm { term: "saf", entry_id: "app:com.apple.Safari", updated_at_ms: now_ms },
+        ],
+        prefs: [
+            sigil.core.EntryPref { entry_id: "app:com.apple.ActivityMonitor", alias: "", pinned: true, hidden: false },
+            sigil.core.EntryPref { entry_id: "web:google", alias: "g", pinned: true, hidden: false },
+        ],
+        history: ["saf", "terminal"],
+        calc_history: [
+            sigil.core.CalcHistoryItem { expression: "100 km in mi", answer: "62.137119 mi", category: "UNIT", created_at_ms: now_ms },
+            sigil.core.CalcHistoryItem { expression: "3pm tokyo in nyc", answer: "01:00 EST", category: "TIMEZONE", created_at_ms: now_ms - 120_000i64 },
+            sigil.core.CalcHistoryItem { expression: "sin(30 deg)", answer: "0.5", category: "TRIG", created_at_ms: now_ms - 300_000i64 },
+            sigil.core.CalcHistoryItem { expression: "1/3 + 1/6", answer: "0.5", category: "DECIMAL", created_at_ms: now_ms - 600_000i64 },
+        ],
+    }
+}
+
+priv fn open_user_store(
+    db_path: str,
+    mut launcher: sigil.core.Launcher,
+    now_ms: i64,
+) -> (Option<sigil.store.Store>, f32) needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let dir_opt: Option<str> = match try { std.path.parent(db_path)? } {
+        .Ok(p) => .Some(p),
+        .Err(_) => .None,
+    }
+    if dir_opt is .Some(dir) && !dir.is_empty() {
+        let _ = sigil.macos.ensure_private_dir(dir)
+    }
+    let store = sigil.store.Store.open(db_path) catch {
+        err => {
+            std.sys.Stdio.eprintln("sigil: store open failed: ${std.text.show(err)}")
+            launcher.toast = .Some(sigil.core.ToastState {
+                message: "STORE UNAVAILABLE",
+                kind: .Error,
+                undo: .None,
+            })
+            return (.None, sigil.core.DEFAULT_VERTICAL_POSITION)
+        }
+    }
+    let _ = sigil.macos.chmod_0600(db_path)
+    let snap = store.load_personalization() catch {
+        err => {
+            std.sys.Stdio.eprintln("sigil: personalization load failed: ${std.text.show(err)}")
+            sigil.core.PersonalizationSnapshot.empty()
+        }
+    }
+    launcher.load_personalization(move snap, now_ms)
+    let rates_res: Option<(sigil.core.CurrencyTable, i64)> = match try { store.load_currency_rates()? } {
+        .Ok(.Some(pair)) => .Some(pair),
+        _ => .None,
+    }
+    if rates_res is .Some((table, _fetched_ms)) {
+        launcher.calc_context.currency = table
+    }
+    let emoji_res: Result<(Vec<str>, u8), sigil.store.Error> = try { store.load_emoji_prefs()? }
+    if emoji_res is .Ok((recents, tone_code)) {
+        launcher.load_emoji_prefs(recents, tone_code)
+    }
+    let vp = match try { store.load_vertical_position()? } {
+        .Ok(v) => v,
+        .Err(_) => sigil.core.DEFAULT_VERTICAL_POSITION,
+    }
+    (.Some(move store), vp)
+}
+
+priv fn finalize_store_write(
+    move st: sigil.store.Store,
+    db_path: str,
+    res: Result<(), sigil.store.Error>,
+) -> Option<sigil.store.Store> needs { sigil.macos.MacSys, std.sys.Stdio } {
+    if res is .Err(err) {
+        std.sys.Stdio.eprintln("sigil: store write failed: ${std.text.show(err)}")
+    } else if !db_path.is_empty() {
+        let _ = sigil.macos.chmod_0600(db_path)
+    }
+    .Some(move st)
+}
+
+pub fn active_field_id(s: AppState) -> ui.Id {
+    if s.launcher.arg_pill.is_some() {
+        ui.key("frame").child("root").child("header").child("arg_search")
+    } else {
+        ui.key("frame").child("root").child("header").child("search")
+    }
+}
+
+pub fn ensure_active_field_focused(mut scene: ui.Scene<sigil.core.Input>, mut state: AppState) {
+    if !state.launcher.open {
+        return
+    }
+    let want = active_field_id(state)
+    if scene.focused() != want {
+        scene.input_with(mut state, ui.Input.Focus { id: want }, sigil_draw, sigil_on)
+        scene.invalidate()
+    }
+}
+
+@derive(Copy)
+priv enum BgJob {
+    FetchEcbRates
+}
+
+priv enum BgDone {
+    EcbRatesDone {
+        json_body: Option<str>
+    }
+}
+
+@derive(Copy)
+priv struct BgState {
+    in_flight: u64
+    ecb_in_flight: bool
+}
+
+priv fn bg_worker(
+    req_ch: std.sync.Channel<BgJob>,
+    resp_ch: std.sync.Channel<BgDone>,
+) needs { sigil.macos.MacSys } {
+    while true {
+        let job = req_ch.recv() catch {
+            std.sync.ChannelClosed { .. } => return,
+        }
+        let done = match move job {
+            .FetchEcbRates => {
+                BgDone.EcbRatesDone { json_body: sigil.macos.fetch_ecb_rates() }
+            }
+        }
+        match resp_ch.try_send(move done) {
+            .Ok(_) => sigil.macos.wake_loop(),
+            .Err(_) => return,
+        }
+    }
+}
+
+priv fn apply_bg_done(
+    move item: BgDone,
+    mut bg: BgState,
+    mut s: AppState,
+    move store_opt: Option<sigil.store.Store>,
+    db_path: str,
+) -> Option<sigil.store.Store> needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if bg.in_flight > 0u64 {
+        bg.in_flight -= 1u64
+    }
+    let cur_store = move store_opt
+    match move item {
+        .EcbRatesDone { json_body } => {
+            bg.ecb_in_flight = false
+            if json_body is .Some(body) {
+                if sigil.core.parse_frankfurter_rates(body) is .Some(table) {
+                    let now_ms = now_epoch_ms()
+                    let taken = move cur_store
+                    cur_store = match move taken {
+                        .Some(st) => {
+                            st.set_clock_wall_ns(std.time.wall_ns())
+                            let r: Result<(), sigil.store.Error> = try {
+                                st.save_currency_rates(table, now_ms)?
+                            }
+                            finalize_store_write(move st, db_path, r)
+                        }
+                        .None => .None,
+                    }
+                    s.launcher.update_currency_rates(table)
+                } else {
+                    s.launcher.toast = .Some(sigil.core.ToastState {
+                        message: "INVALID RATE PAYLOAD",
+                        kind: .Error,
+                        undo: .None,
+                    })
+                }
+            } else {
+                s.launcher.toast = .Some(sigil.core.ToastState {
+                    message: "OFFLINE: USING CACHED RATES",
+                    kind: .Info,
+                    undo: .None,
+                })
+            }
+        }
+    }
+    move cur_store
+}
+
+priv fn drain_bg_results(
+    resp_ch: std.sync.Channel<BgDone>,
+    mut bg: BgState,
+    mut s: AppState,
+    move store_opt: Option<sigil.store.Store>,
+    db_path: str,
+) -> (Option<sigil.store.Store>, bool) needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let done_items: Vec<BgDone> = []
+    let count = resp_ch.drain(mut done_items)
+    if count == 0u64 {
+        return (move store_opt, false)
+    }
+    let cur_store = move store_opt
+    for item in move done_items {
+        cur_store = apply_bg_done(move item, mut bg, mut s, move cur_store, db_path)
+    }
+    (move cur_store, true)
+}
+
+priv fn apply_effects(
+    move effects: Vec<sigil.core.Effect>,
+    mut s: AppState,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<sigil.core.Input>,
+    move store_opt: Option<sigil.store.Store>,
+    req_ch: std.sync.Channel<BgJob>,
+    mut bg: BgState,
+    db_path: str,
+) -> Option<sigil.store.Store> needs { ui.WindowHost, sigil.macos.MacBridges, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let cur_store = move store_opt
+    let send_paste_after_hide = false
+    for fx in move effects {
+        match move fx {
+            .ShowWindow => {
+                sync_panel_height(mut s, mut sh, mut scene)
+                place_on_active_display(mut sh, s.current_h, s.vertical_position)
+                sh.set_visible(true)
+            }
+            .HideWindow { restore_pid } => {
+                let _ = sh.hide_to_app(restore_pid)
+                if send_paste_after_hide {
+                    let _ = sigil.macos.send_cmd_v(restore_pid)
+                    send_paste_after_hide = false
+                }
+            }
+            .LaunchApp { path, bundle_id, new_instance } => {
+                let _ = sigil.macos.launch_or_focus(path, bundle_id, new_instance)
+            }
+            .RevealInFinder { path } => {
+                let _ = sigil.macos.reveal_in_finder(path)
+            }
+            .QuitApp { path, bundle_id, .. } => {
+                let _ = sigil.macos.quit_app(path, bundle_id)
+                s.launcher.set_running_apps(sigil.macos.running_app_bundle_ids())
+            }
+            .OpenUrl { url } => {
+                let _ = sigil.macos.open_url(url)
+            }
+            .RunSystemAction { action } => {
+                let _ = sigil.macos.run_system_action(action)
+                if action is .ToggleDarkMode {
+                    s.theme = Theme.for_appearance(sigil.macos.appearance())
+                    let _ = sh.set_glass(s.theme.glass_knobs())
+                    sigil.macos.style_panel_border(s.theme.palette.live_rim_hex, s.theme.palette.live_rim_a, PANEL_RADIUS)
+                }
+            }
+            .CopyToClipboard { text } => {
+                let _ = sh.clipboard_write(text)
+            }
+            .PasteEmoji { glyph } => {
+                if sigil.macos.write_pasteboard_text(glyph) {
+                    send_paste_after_hide = true
+                }
+            }
+            .CopyEmoji { glyph } => {
+                let _ = sigil.macos.write_pasteboard_text(glyph)
+            }
+            .RecordEmojiUse { glyph, now_ms } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.record_emoji_use(glyph, now_ms)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .SaveEmojiSkinTone { code } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.save_emoji_skin_tone(code)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .Haptic => {
+                let _ = sh.haptic(ui.HAPTIC_GENERIC)
+            }
+            .TrimHeap => {
+                let _ = std.mem.trim_heap()
+            }
+            .PushCalcHistory { item } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.push_calc_history(item)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .RefreshCurrencyRates => {
+                if bg.ecb_in_flight {
+                    s.launcher.toast = .Some(sigil.core.ToastState {
+                        message: "REFRESHING ECB RATES...",
+                        kind: .Info,
+                        undo: .None,
+                    })
+                } else {
+                    match req_ch.try_send(BgJob.FetchEcbRates) {
+                        .Ok(_) => {
+                            bg.in_flight += 1u64
+                            bg.ecb_in_flight = true
+                            s.launcher.toast = .Some(sigil.core.ToastState {
+                                message: "REFRESHING ECB RATES...",
+                                kind: .Info,
+                                undo: .None,
+                            })
+                        }
+                        .Err(_) => {
+                            s.launcher.toast = .Some(sigil.core.ToastState {
+                                message: "RATE REFRESH QUEUE BUSY",
+                                kind: .Error,
+                                undo: .None,
+                            })
+                        }
+                    }
+                }
+            }
+            .SaveFrecency { record } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.save_frecency(record.entry_id, record.anchor, record.opened_at_ms)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .DeleteFrecency { entry_id } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.delete_frecency(entry_id)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .ClearAllFrecency => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.clear_all_frecency()? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .SaveLearnedTerm { learned } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.save_learned_term(learned.term, learned.entry_id, learned.updated_at_ms)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .DeleteLearnedTermsFor { entry_id } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.delete_learned_terms_for(entry_id)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .SaveEntryPref { pref } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.save_entry_pref(pref)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+            .PushSearchHistory { query, created_at_ms } => {
+                let taken = move cur_store
+                cur_store = match move taken {
+                    .Some(st) => {
+                        st.set_clock_wall_ns(std.time.wall_ns())
+                        let r: Result<(), sigil.store.Error> = try { st.push_search_history(query, created_at_ms)? }
+                        finalize_store_write(move st, db_path, r)
+                    }
+                    .None => .None,
+                }
+            }
+        }
+    }
+    move cur_store
+}
+
+priv fn sigil_on(
+    mut s: AppState,
+    move input: sigil.core.Input,
+    move cmds: ui.Cmds<sigil.core.Input>,
+) -> ui.Cmds<sigil.core.Input> {
+    if input is .ScrollList { dy_16 } {
+        let _ = s.list.scroll_by(dy_16.to_f32() / 16.0)
+        return move cmds
+    }
+    if input is .PanelDrag { phase } {
+        if phase == 0u8 {
+            s.drag_active = true
+        } else if phase == 2u8 || phase == 3u8 {
+            s.drag_active = false
+        }
+        s.pending_drag = .Some(phase)
+        return move cmds
+    }
+    let prev_pill = s.launcher.arg_pill.is_some()
+    let fx = s.launcher.step(move input, s.launcher.last_now_ms)
+    for effect in move fx {
+        s.pending_effects.push(move effect)
+    }
+    sync_vlist(mut s)
+    if !prev_pill && s.launcher.arg_pill.is_some() {
+        cmds.focus(ui.key("frame").child("root").child("header").child("arg_search"))
+    } else if prev_pill && s.launcher.arg_pill.is_none() {
+        cmds.focus(ui.key("frame").child("root").child("header").child("search"))
+    }
+    move cmds
+}
+
+priv fn drain_effects(
+    mut s: AppState,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<sigil.core.Input>,
+    move store_opt: Option<sigil.store.Store>,
+    req_ch: std.sync.Channel<BgJob>,
+    mut bg: BgState,
+    db_path: str,
+) -> Option<sigil.store.Store> needs { ui.WindowHost, sigil.macos.MacBridges, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if s.pending_effects.is_empty() {
+        return move store_opt
+    }
+    let fx = std.mem.take(mut s.pending_effects)
+    let next_store = apply_effects(move fx, mut s, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
+    sync_vlist(mut s)
+    sync_panel_height(mut s, mut sh, mut scene)
+    scene.invalidate()
+    move next_store
+}
+
+priv fn apply_initial_screen(mut launcher: sigil.core.Launcher, screen: Option<InitialScreen>, now_ms: i64) {
+    let .Some(sc) = screen else {
+        return
+    }
+    match sc {
+        .CalcHistory => { let _ = launcher.step(.OpenCalcHistory, now_ms) }
+        .EmojiPicker => { let _ = launcher.step(.OpenEmojiPicker, now_ms) }
+    }
+}
+
+priv fn run_screenshot(args: LaunchArgs) -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Some(path) = args.screenshot_path else {
+        return 2u8
+    }
+    let theme = Theme.for_appearance(sigil.macos.Appearance {
+        dark: !args.force_light,
+        reduce_motion: false,
+        reduce_transparency: false,
+        increase_contrast: false,
+    })
+    let fonts = FontSet.system()
+    let now_ms = now_epoch_ms()
+
+    let launcher = sigil.core.Launcher.new()
+    launcher.last_now_ms = now_ms
+    launcher.update_calc_context(build_calc_context())
+    let cached_apps = sigil.macos.scan_applications()
+    let items = rebuild_catalog(cached_apps.view_of())
+    launcher.replace_catalog(move items)
+    if args.seed_demo {
+        launcher.load_personalization(seed_demo_snapshot(now_ms), now_ms)
+        launcher.load_emoji_prefs(["🩸", "🚀", "⌘"], 0u8)
+        launcher.set_running_apps(["com.apple.Safari", "com.apple.finder", "com.apple.Terminal"])
+    }
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, now_ms)
+    match args.initial_scope {
+        .All => {}
+        .Applications => { let _ = launcher.step(.CycleScope, now_ms) }
+        .Commands => {
+            let _ = launcher.step(.CycleScope, now_ms)
+            let _ = launcher.step(.CycleScope, now_ms)
+        }
+    }
+    apply_initial_screen(mut launcher, args.initial_screen, now_ms)
+    if args.initial_query is .Some(q) {
+        let _ = launcher.step(.QueryChanged { query: q.clone() }, now_ms)
+    }
+    if args.open_actions {
+        let _ = launcher.step(.ToggleActionPanel, now_ms)
+    }
+
+    let win_h = target_panel_height(launcher)
+    let mode = ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    let sh = ui.Window.open(PANEL_W, win_h, "Sigil", if theme.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("sigil: failed to open headless Metal window")
+        return 2u8
+    }
+    defer sh.close()
+
+    let state = AppState.new(move launcher, theme, fonts)
+    state.headless = true
+    state.current_h = win_h
+    maybe_refresh_dynamic_tz(mut state)
+    sync_vlist(mut state)
+    prepare_visible_app_icons(mut state, mut sh, 24u64)
+
+    let scene = ui.Scene.open<sigil.core.Input>(512u64, PANEL_W, win_h)
+    scene.prefer(.Instant)
+
+    let kind1 = scene.step_host_with(state, mut sh, sigil_draw)
+    let _ = sh.present_offscreen(mut scene, kind1, false)
+
+    let ev_buf = std.buf.filled<ui.engine.HostEvent>(
+        16u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 },
+    )
+    let text_fallback = ui.OutlineText { advance: 8.0 }
+    for _ in 0u64..3u64 {
+        let slice: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 16u64)
+        let _ = sh.poll_window(40u64, mut slice, mut scene, text_fallback)
+        scene.invalidate()
+        let kind = scene.step_host_with(state, mut sh, sigil_draw)
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+
+    let ok = sh.screenshot(path)
+    std.sys.Stdio.eprintln("screenshot ok=${ok} h=${win_h} path=${path}")
+    if ok { 0u8 } else { 3u8 }
+}
+
+priv fn close_store(move store_opt: Option<sigil.store.Store>) needs { std.sys.Fs } {
+    match move store_opt {
+        .Some(st) => sigil.store.Store.close(move st),
+        .None => {}
+    }
+}
+
+priv fn run_diff_png(args: LaunchArgs) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(exp_path) = args.diff_expected else {
+        return 2u8
+    }
+    let .Some(act_path) = args.diff_actual else {
+        return 2u8
+    }
+    let res: Result<sigil.store.GoldenDiffSummary, sigil.store.Error> = try {
+        sigil.store.diff_png_files(exp_path, act_path, args.diff_tol)?
+    }
+    match res {
+        .Ok(rep) => {
+            std.sys.Stdio.eprintln(
+                "diff passed=${rep.passed} mismatched=${rep.mismatched}/${rep.total} max_delta=${rep.max_delta} tol=${args.diff_tol}",
+            )
+            if rep.passed { 0u8 } else { 4u8 }
+        }
+        .Err(err) => {
+            std.sys.Stdio.eprintln("diff error: ${std.text.show(err)}")
+            4u8
+        }
+    }
+}
+
+priv fn run_bench_open() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.sys.Clock, std.sys.Stdio } {
+    let theme = Theme.dark(true)
+    let mode = ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    let sh = ui.Window.open(PANEL_W, PANEL_H, "Sigil", ui.tokens.Theme.Dark, mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("bench-open: failed to open headless Metal window")
+        return 2u8
+    }
+    defer sh.close()
+
+    let fonts = FontSet.system()
+    let now_ms = now_epoch_ms()
+    let launcher = sigil.core.Launcher.new()
+    launcher.last_now_ms = now_ms
+    let cached_apps = sigil.macos.scan_applications()
+    let items = rebuild_catalog(cached_apps.view_of())
+    launcher.replace_catalog(move items)
+    launcher.load_personalization(seed_demo_snapshot(now_ms), now_ms)
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, now_ms)
+    let _ = launcher.step(.QueryChanged { query: "s" }, now_ms)
+    let state = AppState.new(move launcher, theme, fonts)
+    state.headless = true
+    sync_vlist(mut state)
+    prepare_visible_app_icons(mut state, mut sh, 12u64)
+
+    let scene = ui.Scene.open<sigil.core.Input>(512u64, PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+
+    let wk = scene.step_host_with(state, mut sh, sigil_draw)
+    let _ = sh.present_offscreen(mut scene, wk, false)
+
+    let samples_us: Vec<u64> = []
+    for _ in 0u64..10u64 {
+        scene.invalidate()
+        let t0 = std.sys.Clock.now()
+        let kind = scene.step_host_with(state, mut sh, sigil_draw)
+        let _ = sh.present_offscreen(mut scene, kind, false)
+        let t1 = std.sys.Clock.now()
+        let elapsed_us = if t1 >= t0 { (t1 - t0) / 1_000u64 } else { 0u64 }
+        samples_us.push(elapsed_us)
+    }
+    samples_us.sort()
+    std.sys.Stdio.eprintln(
+        "bench-open frames=10 median_us=${samples_us[5u64]} p95_us=${samples_us[9u64]} style=carbon-glass",
+    )
+    0u8
+}
+
+priv fn restore_sigpipe(move g: Option<std.sys.SigpipeGuard>) needs { std.sys.Process } {
+    match move g {
+        .Some(guard) => guard.restore(),
+        .None => {}
+    }
+}
+
+priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tasks.Tasks, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    let sigpipe_guard: Option<std.sys.SigpipeGuard> = match try { std.sys.ignore_sigpipe_scoped()? } {
+        .Ok(g) => .Some(move g),
+        .Err(_) => .None,
+    }
+    defer restore_sigpipe(move sigpipe_guard)
+
+    let args = parse_args(std.os.args().view_of())
+    if args.diff_expected.is_some() && args.diff_actual.is_some() {
+        return run_diff_png(args)
+    }
+    if args.bench_open {
+        return run_bench_open()
+    }
+    if args.screenshot_path.is_some() {
+        return run_screenshot(args)
+    }
+    if sigil.macos.hand_over() {
+        return 0u8
+    }
+
+    let start_visible = args.start_visible || !sigil.macos.opened_at_login()
+    let app_pref = sigil.macos.appearance()
+    let theme = Theme.for_appearance(app_pref)
+    let ui_theme = if theme.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+
+    let now_ms = now_epoch_ms()
+    let launcher = sigil.core.Launcher.new()
+    launcher.last_now_ms = now_ms
+    launcher.set_running_apps(sigil.macos.running_app_bundle_ids())
+    launcher.update_calc_context(build_calc_context())
+    let cached_apps = sigil.macos.scan_applications()
+    let items = rebuild_catalog(cached_apps.view_of())
+    launcher.replace_catalog(move items)
+    let db_path = resolve_home_path(args.db_path, "Library/Application Support/sigil/sigil.db") ?? ""
+
+    let (store_opt, loaded_vp): (Option<sigil.store.Store>, f32) = if !db_path.is_empty() && !args.seed_demo {
+        open_user_store(db_path, mut launcher, now_ms)
+    } else {
+        if args.seed_demo {
+            launcher.load_personalization(seed_demo_snapshot(now_ms), now_ms)
+        }
+        (.None, sigil.core.DEFAULT_VERTICAL_POSITION)
+    }
+    defer close_store(move store_opt)
+
+    apply_initial_screen(mut launcher, args.initial_screen, now_ms)
+    if args.initial_query is .Some(q) {
+        let _ = launcher.step(.QueryChanged { query: q.clone() }, now_ms)
+    }
+
+    let init_h = target_panel_height(launcher)
+    let mode = ui.SurfaceMode.FloatingPanel {
+        start_hidden: !start_visible,
+        focus: ui.PanelFocus.Activating,
+        min_w_pt: PANEL_W,
+        min_h_pt: COMPACT_H,
+    }
+    let sh = ui.Window.open(PANEL_W, init_h, "Sigil", ui_theme, mode)
+    if !sh.is_open() {
+        return 2u8
+    }
+    defer sh.close()
+
+    let _ = sh.set_dock_icon_visible(false)
+    let _ = sh.set_glass(theme.glass_knobs())
+    sigil.macos.style_panel_border(theme.palette.live_rim_hex, theme.palette.live_rim_a, PANEL_RADIUS)
+    let fonts = FontSet.system()
+    if !register_toggle_hotkey(mut sh) {
+        std.sys.Stdio.eprintln("sigil: failed to register hotkey cmd+space")
+        launcher.toast = .Some(sigil.core.ToastState {
+            message: "Hotkey ⌘SPACE unavailable",
+            kind: .Error,
+            undo: .None,
+        })
+    }
+
+    let state = AppState.new(move launcher, theme, fonts)
+    state.current_h = init_h
+    state.vertical_position = loaded_vp
+    let req_ch: std.sync.Channel<BgJob> = std.sync.Channel.new(16u64)
+    let resp_ch: std.sync.Channel<BgDone> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move resp_ch)
+    defer std.sync.Channel.release(move req_ch)
+    let bg = BgState { in_flight: 0u64, ecb_in_flight: false }
+
+    maybe_refresh_dynamic_tz(mut state)
+    sync_vlist(mut state)
+
+    let scene = ui.Scene.open<sigil.core.Input>(512u64, PANEL_W, init_h)
+    scene.prefer(if app_pref.reduce_motion { .Reduced } else { .Full })
+
+    if start_visible {
+        let prev = sigil.macos.frontmost_pid()
+        let fx = state.launcher.step(.Open { prev_pid: prev }, now_ms)
+        store_opt = apply_effects(move fx, mut state, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
+        sync_panel_height(mut state, mut sh, mut scene)
+    }
+
+    let ev_buf = std.buf.filled<ui.engine.HostEvent>(
+        32u64,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 },
+    )
+    let text_fallback = ui.OutlineText { advance: 8.0 }
+
+    if state.launcher.open {
+        prepare_visible_app_icons(mut state, mut sh, 16u64)
+        let init_kind = scene.step_host_with(state, mut sh, sigil_draw)
+        ensure_active_field_focused(mut scene, mut state)
+        init_kind = scene.step_host_with(state, mut sh, sigil_draw)
+        if !(init_kind is .Idle) {
+            let _ = sh.present(mut scene, init_kind, scene.wants_frame())
+        }
+    }
+
+    let prev_pref = app_pref
+    let prev_active = scene.wants_frame()
+    let last_poll_ms = now_ms
+    let running = true
+    scope {
+        let w1 = fork { bg_worker(req_ch, resp_ch) }
+        while running && !scene.quit {
+            let wait_ms: u64 = if scene.wants_frame_now() { 16u64 } else { 500u64 }
+            let n = {
+                let slice: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+                sh.poll_window(wait_ms, mut slice, mut scene, text_fallback)
+            }
+            let tick_ms = now_epoch_ms()
+            state.launcher.last_now_ms = tick_ms
+            if tick_ms - last_poll_ms >= POLL_INTERVAL_MS || n == 0u64 {
+                last_poll_ms = tick_ms
+                state.launcher.set_now_unix_secs(tick_ms / 1_000i64)
+                let cur_pref = sigil.macos.appearance()
+                if cur_pref != prev_pref {
+                    prev_pref = cur_pref
+                    state.theme = Theme.for_appearance(cur_pref)
+                    let _ = sh.set_glass(state.theme.glass_knobs())
+                    sigil.macos.style_panel_border(state.theme.palette.live_rim_hex, state.theme.palette.live_rim_a, PANEL_RADIUS)
+                    scene.prefer(if cur_pref.reduce_motion { .Reduced } else { .Full })
+                    scene.invalidate()
+                }
+            }
+            for i in 0u64..n {
+                let e = ev_buf.get(i)
+                if (e.kind == ui.engine.EV_HOTKEY && e.a == HOTKEY_TOGGLE_ID.to_i32()) || (e.kind == ui.EV_REOPEN && !state.launcher.open) {
+                    let prev = sigil.macos.frontmost_pid()
+                    state.launcher.set_now_unix_secs(tick_ms / 1_000i64)
+                    if !state.launcher.open {
+                        state.launcher.set_running_apps(sigil.macos.running_app_bundle_ids())
+                    }
+                    let fx = state.launcher.step(.Toggle { prev_pid: prev }, tick_ms)
+                    store_opt = apply_effects(move fx, mut state, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
+                    sync_vlist(mut state)
+                    sync_panel_height(mut state, mut sh, mut scene)
+                    scene.invalidate()
+                    if state.launcher.open {
+                        prepare_visible_app_icons(mut state, mut sh, 12u64)
+                        ensure_active_field_focused(mut scene, mut state)
+                    }
+                    continue
+                }
+                if e.kind == ui.engine.EV_BLUR && state.launcher.open && !sh.panel_has_key_focus() {
+                    if state.drag_active {
+                        let _ = sh.set_cursor(.Default)
+                    }
+                    state.drag_active = false
+                    state.drag_last_snap = -1i8
+                    let fx = state.launcher.step(.Blur, tick_ms)
+                    store_opt = apply_effects(move fx, mut state, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
+                    sync_vlist(mut state)
+                    sync_panel_height(mut state, mut sh, mut scene)
+                    scene.invalidate()
+                    continue
+                }
+                let prev_q = state.launcher.query.clone()
+                let prev_pill = state.launcher.arg_pill.is_some()
+                let routed = sh.route_event_with(e, mut scene, mut state, sigil_draw, sigil_on)
+                store_opt = handle_pending_drag(mut state, mut sh, move store_opt, db_path)
+                if state.launcher.query != prev_q {
+                    maybe_refresh_dynamic_tz(mut state)
+                }
+                store_opt = drain_effects(mut state, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
+                sync_panel_height(mut state, mut sh, mut scene)
+                if state.launcher.open && !state.drag_active && (state.launcher.arg_pill.is_some() != prev_pill || scene.focused() != active_field_id(state)) {
+                    let _ = scene.step_host_with(state, mut sh, sigil_draw)
+                    ensure_active_field_focused(mut scene, mut state)
+                }
+                if !routed {
+                    running = false
+                    break
+                }
+            }
+            let (s_bg, bg_changed) = drain_bg_results(resp_ch, mut bg, mut state, move store_opt, db_path)
+            store_opt = move s_bg
+            if bg_changed {
+                sync_vlist(mut state)
+                sync_panel_height(mut state, mut sh, mut scene)
+                scene.invalidate()
+            }
+            if !running || scene.quit {
+                break
+            }
+            if !state.launcher.open && !prev_active {
+                continue
+            }
+
+            prepare_visible_app_icons(mut state, mut sh, 4u64)
+            let kind = scene.step_host_with(state, mut sh, sigil_draw)
+            let active = scene.wants_frame()
+            if !(kind is .Idle) || sh.has_pending_submit() {
+                let _ = sh.present(mut scene, kind, active)
+            } else if prev_active && !active {
+                let _ = sh.flush(scene.slab.v.decl.bytes.view_of(), .Idle, false)
+            }
+            prev_active = active
+        }
+        sigil.macos.cancel_bg_work()
+        std.sync.Channel.close(req_ch)
+        let _ = std.tasks.Task.join_ok(move w1)
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide {
+        ui.WindowHost,
+        sigil.macos.MacBridges,
+        std.tasks.PoolTasks,
+        std.sys.SystemProcess,
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.SystemStdio,
+    } {
+        run_sigil()
+    }
+}

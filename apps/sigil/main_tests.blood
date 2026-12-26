@@ -1,0 +1,417 @@
+namespace sigil
+
+priv fn test_state() -> AppState {
+    let launcher = sigil.core.Launcher.new()
+    let items: Vec<sigil.core.CatalogItem> = [
+        sigil.core.CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+        sigil.core.CatalogItem.application("Terminal", "/System/Applications/Utilities/Terminal.app", "com.apple.Terminal"),
+        sigil.core.CatalogItem.application("Finder", "/System/Library/CoreServices/Finder.app", "com.apple.finder"),
+    ]
+    let builtins = sigil.core.builtin_items()
+    for b in move builtins {
+        items.push(move b)
+    }
+    launcher.replace_catalog(move items)
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, 0i64)
+    let s = AppState.new(move launcher, Theme.dark(true), FontSet.system())
+    sync_vlist(mut s)
+    s
+}
+
+priv fn assert_zero_audit_warnings_with_h(sh: ui.Window, h: f32) {
+    let vp = ui.Rect.new(0.0, 0.0, PANEL_W, h)
+    let panes: Vec<ui.AuditPane> = [ui.AuditPane { id: 1u64, clip: vp }]
+    let q_pane: Vec<i32> = Vec.filled(sh.core.fb.quads.len(), 0i32)
+    let i_pane: Vec<i32> = Vec.filled(sh.core.fb.icons.len(), 0i32)
+    let r_pane: Vec<i32> = Vec.filled(sh.core.fb.runs.len(), 0i32)
+    let out: Vec<ui.AuditWarning> = []
+    ui.audit_frame_panes(
+        sh.core.fb,
+        [],
+        [],
+        [],
+        panes.view_of(),
+        q_pane.view_of(),
+        i_pane.view_of(),
+        [],
+        [],
+        r_pane.view_of(),
+        [],
+        ui.AuditConfig { viewport: vp },
+        mut out,
+    )
+    assert out.len() == 0u64
+}
+
+priv fn assert_zero_audit_warnings(sh: ui.Window) {
+    assert_zero_audit_warnings_with_h(sh, PANEL_H)
+}
+
+test "headless launcher renders compact bar and expanded states with zero audit warnings" {
+    let compact_scene = ui.Scene.new<sigil.core.Input>(PANEL_W, COMPACT_H)
+    compact_scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+
+    let compact_state = test_state()
+    assert compact_state.launcher.is_compact()
+    let _ = compact_scene.step_with(compact_state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert compact_scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("search")) is .Some(_)
+    assert compact_scene.slab.v.decl.find(ui.key("frame").child("root").child("results")) is .None
+    assert compact_scene.slab.v.decl.find(ui.key("frame").child("root").child("footer")) is .None
+    assert_zero_audit_warnings_with_h(sh, COMPACT_H)
+
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+
+    let empty = AppState.new(sigil.core.Launcher.new(), Theme.dark(true), FontSet.system())
+    let _ = empty.launcher.step(.QueryChanged { query: "zzzz" }, 0i64)
+    let _ = scene.step_with(empty, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("search")) is .Some(_)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("empty")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+
+    let state = test_state()
+    let _ = state.launcher.step(.QueryChanged { query: "s" }, 0i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("results")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+
+    let _ = state.launcher.step(.QueryChanged { query: "100 km in mi" }, 0i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("calc_wrap").child("calc_card")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+    let _ = state.launcher.step(.Activate { new_instance: false }, 1_000i64)
+
+    let _ = state.launcher.step(.OpenCalcHistory, 1_000i64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("ch_crumb")) is .Some(_)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("calc_hist").child("ch_scroll").child("ch_row:0")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+    let _ = state.launcher.step(.Back, 1_000i64)
+
+    let _ = state.launcher.step(.CycleScope, 1_000i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("scope_pill")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+    let _ = state.launcher.step(.CycleScope, 1_000i64)
+    let _ = state.launcher.step(.CycleScope, 1_000i64)
+
+    let _ = state.launcher.step(.ToggleActionPanel, 1_000i64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("ap_scrim")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+    let _ = state.launcher.step(.Back, 1_000i64)
+
+    let _ = state.launcher.step(.QueryChanged { query: "google" }, 1_000i64)
+    let _ = state.launcher.step(.EnterArgPill, 1_000i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("arg_pill")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+    let _ = state.launcher.step(.Back, 1_000i64)
+
+    let _ = state.launcher.step(.QueryChanged { query: "safari" }, 1_000i64)
+    let _ = state.launcher.step(.ToggleActionPanel, 1_000i64)
+    for _ in 0u64..10u64 {
+        let _ = state.launcher.step(.SelectNext, 1_000i64)
+    }
+    let _ = state.launcher.step(.ExecuteSelectedAction, 1_000i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("footer").child("toast_msg")) is .Some(_)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("footer").child("toast_undo")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+
+    let _ = state.launcher.step(.QueryChanged { query: "empty trash" }, 1_000i64)
+    let _ = state.launcher.step(.Activate { new_instance: false }, 1_000i64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("cf_scrim")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+}
+
+test "all Sigil appearance palettes meet WCAG AA contrast targets including semantic error accents" {
+    let dark_std = sigil.macos.Appearance { dark: true, increase_contrast: false, reduce_transparency: false, reduce_motion: false }
+    let dark_hc = sigil.macos.Appearance { dark: true, increase_contrast: true, reduce_transparency: false, reduce_motion: false }
+    let light_std = sigil.macos.Appearance { dark: false, increase_contrast: false, reduce_transparency: false, reduce_motion: false }
+    let light_hc = sigil.macos.Appearance { dark: false, increase_contrast: true, reduce_transparency: false, reduce_motion: false }
+    let dark_rt = sigil.macos.Appearance { dark: true, increase_contrast: false, reduce_transparency: true, reduce_motion: false }
+    let light_rt = sigil.macos.Appearance { dark: false, increase_contrast: false, reduce_transparency: true, reduce_motion: false }
+    let all_themes: Vec<Theme> = [
+        Theme.for_appearance(dark_std),
+        Theme.for_appearance(dark_hc),
+        Theme.for_appearance(light_std),
+        Theme.for_appearance(light_hc),
+    ]
+    for i in 0u64..all_themes.len() {
+        let p = all_themes[i].palette
+        assert ui.tokens.meets_aa(p.primary, p.base)
+        assert ui.tokens.meets_aa(p.primary, p.surface_top_hex)
+        assert ui.tokens.meets_aa(p.primary, p.surface_bottom_hex)
+        assert ui.tokens.meets_aa(p.primary, p.selected)
+        assert ui.tokens.meets_aa(p.primary, p.overlay)
+        assert ui.tokens.meets_aa(p.secondary, p.base)
+        assert ui.tokens.meets_aa(p.secondary, p.surface_top_hex)
+        assert ui.tokens.meets_aa(p.secondary, p.surface_bottom_hex)
+        assert ui.tokens.meets_aa(p.secondary, p.selected)
+        assert ui.tokens.meets_aa(p.secondary, p.overlay)
+        assert ui.tokens.meets_aa(p.quiet, p.base)
+        assert ui.tokens.meets_aa(p.quiet, p.surface_top_hex)
+        assert ui.tokens.meets_aa(p.quiet, p.surface_bottom_hex)
+        assert ui.tokens.meets_aa(p.quiet, p.selected)
+        assert ui.tokens.meets_aa(p.quiet, p.overlay)
+        assert ui.tokens.meets_aa(p.accent_ink, p.base)
+        assert ui.tokens.meets_aa(p.accent_ink, p.surface_top_hex)
+        assert ui.tokens.meets_aa(p.accent_ink, p.surface_bottom_hex)
+        assert ui.tokens.meets_aa(p.accent_ink, p.selected)
+        assert ui.tokens.meets_aa(p.accent_ink, p.overlay)
+        assert ui.tokens.meets_aa(p.stamp_ink, p.accent_fill)
+        assert Theme.glass_knobs(all_themes[i]).frost_opacity == 1.0
+    }
+    assert Theme.glass_knobs(Theme.for_appearance(dark_rt)).frost_opacity == 0.003
+    assert Theme.glass_knobs(Theme.for_appearance(light_rt)).frost_opacity == 0.003
+}
+
+test "compact root expands on query and scrolls via Wheel without snapping back" {
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let launcher = sigil.core.Launcher.new()
+    let items: Vec<sigil.core.CatalogItem> = []
+    for i in 0u64..24u64 {
+        items.push(sigil.core.CatalogItem.application("App $i", "/System/Applications/App$i.app", "com.example.app$i"))
+    }
+    launcher.replace_catalog(move items)
+    let _ = launcher.step(.Open { prev_pid: 1i32 }, 0i64)
+    let state = AppState.new(move launcher, Theme.dark(false), FontSet.system())
+    sync_vlist(mut state)
+    assert state.launcher.is_compact()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("results")) is .None
+
+    let _ = state.launcher.step(.QueryChanged { query: "app" }, 0i64)
+    sync_vlist(mut state)
+    assert !state.launcher.is_compact()
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.list.offset() == 0i64
+    scene.input_with(mut state, ui.Input.Wheel { x: 200.0, y: 200.0, dy: 80.0 }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.list.offset() > 0i64
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    scene.input_with(mut state, ui.Input.Key { key: .Down, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.selected == 1u64
+    assert_zero_audit_warnings(sh)
+}
+
+test "plain Up stays on list instead of injecting search history; Opt+Up/Opt+Down walk history" {
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let state = test_state()
+    let snap = sigil.core.PersonalizationSnapshot.empty()
+    snap.history = ["rex", "note"]
+    state.launcher.load_personalization(move snap, 1_000i64)
+
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+
+    scene.input_with(mut state, ui.Input.Key { key: .Up, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == ""
+    assert state.launcher.selected == 0u64
+
+    scene.input_with(mut state, ui.Input.Key { key: .Up, mods: ui.Mods { opt: true } }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == "note"
+
+    scene.input_with(mut state, ui.Input.Key { key: .Up, mods: ui.Mods { opt: true } }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == "rex"
+
+    scene.input_with(mut state, ui.Input.Key { key: .Down, mods: ui.Mods { opt: true } }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == "note"
+
+    scene.input_with(mut state, ui.Input.Key { key: .Down, mods: ui.Mods { opt: true } }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == ""
+}
+
+test "summon focuses search field and accepts immediate typing, arrow nav, and scope shortcuts" {
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let state = test_state()
+
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.focused() == active_field_id(state)
+
+    scene.input_with(mut state, ui.Input.Key { key: .Char { ch: 115u32 }, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    scene.input_with(mut state, ui.Input.Key { key: .Char { ch: 97u32 }, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    scene.input_with(mut state, ui.Input.Key { key: .Char { ch: 102u32 }, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == "saf"
+
+    scene.input_with(mut state, ui.Input.Key { key: .Char { ch: 112u32 }, mods: ui.Mods { ctrl: true } }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.scope is .Applications
+    assert scene.focused() == active_field_id(state)
+
+    scene.input_with(mut state, ui.Input.Key { key: .Backspace, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.query == "sa"
+
+    state.launcher.scope = .All
+    let _ = state.launcher.step(.QueryChanged { query: "google" }, 0i64)
+    let _ = state.launcher.step(.EnterArgPill, 0i64)
+    assert state.launcher.arg_pill.is_some()
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.focused() == ui.key("frame").child("root").child("header").child("arg_search")
+
+    let _ = state.launcher.step(.Back, 0i64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.focused() == ui.key("frame").child("root").child("header").child("search")
+}
+
+test "emoji picker renders with zero audit warnings" {
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let state = test_state()
+
+    let _ = state.launcher.step(.OpenEmojiPicker, 0i64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("em_crumb")) is .Some(_)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("emoji_pane").child("em_grid")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+}
+
+test "apply_bg_done updates ECB rates, handles offline fallback, and clears in_flight" {
+    provide { sigil.macos.MacBridges, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let state = AppState.new(
+            sigil.core.Launcher.new(),
+            Theme.dark(false),
+            FontSet.system(),
+        )
+        let bg = BgState { in_flight: 1u64, ecb_in_flight: true }
+        let store_opt: Option<sigil.store.Store> = .None
+        let valid_json = "{\"amount\":1.0,\"base\":\"EUR\",\"date\":\"2026-12-25\",\"rates\":{\"USD\":1.25,\"GBP\":0.80}}"
+        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some(valid_json) }, mut bg, mut state, move store_opt, "")
+        assert bg.in_flight == 0u64
+        assert !bg.ecb_in_flight
+        assert state.launcher.toast is .Some(t1) && t1.message == "RATES UPDATED: ECB 2026-12-25"
+        let _ = state.launcher.step(.QueryChanged { query: "100 eur in usd" }, 1_000i64)
+        assert state.launcher.calc_result is .Some(cr) && cr.answer == "125.00 USD"
+
+        bg.in_flight = 1u64
+        bg.ecb_in_flight = true
+        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some("{not-json") }, mut bg, mut state, move store_opt, "")
+        assert bg.in_flight == 0u64
+        assert !bg.ecb_in_flight
+        assert state.launcher.toast is .Some(t2) && t2.message == "INVALID RATE PAYLOAD"
+
+        bg.in_flight = 1u64
+        bg.ecb_in_flight = true
+        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .None }, mut bg, mut state, move store_opt, "")
+        assert bg.in_flight == 0u64
+        assert !bg.ecb_in_flight
+        assert state.launcher.toast is .Some(t3) && t3.message == "OFFLINE: USING CACHED RATES"
+        match move store_opt {
+            .Some(st) => st.close(),
+            .None => {}
+        }
+    }
+}
+
+test "running app indicator dot renders cleanly with zero audit warnings" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(PANEL_W, PANEL_H, "Sigil", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+        defer sh.close()
+        let scene = ui.Scene.open<sigil.core.Input>(512u64, PANEL_W, PANEL_H)
+        scene.prefer(.Instant)
+        let launcher = sigil.core.Launcher.new()
+        launcher.set_running_apps(["com.apple.Safari"])
+        launcher.replace_catalog([
+            sigil.core.CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+        ])
+        let _ = launcher.step(.Open { prev_pid: 0i32 }, 0i64)
+        let _ = launcher.step(.QueryChanged { query: "saf" }, 0i64)
+        let state = AppState.new(move launcher, Theme.dark(false), FontSet.system())
+        sync_vlist(mut state)
+        let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+        assert scene.slab.v.decl.find(ui.key("frame").child("root").child("results").child("row:1").child("ico_wrap:1").child("run_w:1").child("run:1")) is .Some(_)
+        assert_zero_audit_warnings(sh)
+    }
+}
+
+test "header drag phases toggle drag_active and Scene Resize switches compact and expanded cleanly" {
+    let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, COMPACT_H)
+    scene.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let state = test_state()
+    state.current_h = COMPACT_H
+    assert state.launcher.is_compact()
+
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("hdr_grab_l")) is .Some(_)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("hdr_grab_r")) is .Some(_)
+    assert_zero_audit_warnings_with_h(sh, COMPACT_H)
+
+    // Hover move while not dragging should not emit PanelDrag.
+    scene.input_with(mut state, ui.Input.Move { x: 14.0, y: 23.0 }, sigil_draw, sigil_on)
+    assert state.pending_drag.is_none()
+    assert !state.drag_active
+
+    let c0 = sigil_on(mut state, .PanelDrag { phase: 0u8 }, ui.Cmds.new())
+    let _ = c0
+    assert state.drag_active
+    assert state.pending_drag is .Some(0u8)
+
+    let c1 = sigil_on(mut state, .PanelDrag { phase: 1u8 }, ui.Cmds.new())
+    let _ = c1
+    assert state.drag_active
+    assert state.pending_drag is .Some(1u8)
+
+    let c2 = sigil_on(mut state, .PanelDrag { phase: 2u8 }, ui.Cmds.new())
+    let _ = c2
+    assert !state.drag_active
+    assert state.pending_drag is .Some(2u8)
+
+    let c3 = sigil_on(mut state, .PanelDrag { phase: 3u8 }, ui.Cmds.new())
+    let _ = c3
+    assert !state.drag_active
+    assert state.pending_drag is .Some(3u8)
+
+    let _ = state.launcher.step(.QueryChanged { query: "s" }, 0i64)
+    sync_vlist(mut state)
+    scene.input_with(mut state, ui.Input.Resize { width: PANEL_W, height: PANEL_H }, sigil_draw, sigil_on)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert scene.slab.v.decl.find(ui.key("frame").child("root").child("results")) is .Some(_)
+    assert_zero_audit_warnings(sh)
+}

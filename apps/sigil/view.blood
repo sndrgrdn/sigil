@@ -1,0 +1,1162 @@
+namespace sigil
+
+pub struct AppState {
+    pub launcher: sigil.core.Launcher
+    pub theme: Theme
+    pub fonts: FontSet
+    pub list: ui.VList
+    pub list_rev: u64
+    pub list_calc_active: bool
+    pub pending_effects: Vec<sigil.core.Effect>
+    pub app_icons: std.Map<str, ui.ImageId>
+    pub app_icon_scale: f32
+    pub vertical_position: f32
+    pub headless: bool
+    pub drag_active: bool
+    pub drag_start_mouse_y: f32
+    pub drag_start_top_y: f32
+    pub drag_last_snap: i8
+    pub current_h: f32
+    pub pending_drag: Option<u8>
+}
+
+pub fn AppState.new(
+    move launcher: sigil.core.Launcher,
+    theme: Theme,
+    fonts: FontSet,
+) -> AppState {
+    AppState {
+        launcher: move launcher,
+        theme: theme.clone(),
+        fonts: fonts,
+        list: build_vlist([], false),
+        list_rev: 0u64,
+        list_calc_active: false,
+        pending_effects: [],
+        app_icons: std.Map.new<str, ui.ImageId>(),
+        app_icon_scale: 0.0,
+        vertical_position: sigil.core.DEFAULT_VERTICAL_POSITION,
+        headless: false,
+        drag_active: false,
+        drag_start_mouse_y: 0.0,
+        drag_start_top_y: 0.0,
+        drag_last_snap: -1i8,
+        current_h: PANEL_H,
+        pending_drag: .None,
+    }
+}
+
+priv fn list_view_height(calc_active: bool) -> f32 {
+    if calc_active { LIST_VIEW_H - CALC_HERO_TOTAL_H } else { LIST_VIEW_H }
+}
+
+pub fn build_vlist(rows: [sigil.core.DisplayRow], calc_active: bool) -> ui.VList {
+    let count = rows.len()
+    let row_units = ui.engine.height_units(ROW_H)
+    let sec_units = ui.engine.height_units(SECTION_H)
+    let heights: Vec<i64> = Vec.with_capacity(count)
+    let heads: Vec<bool> = Vec.with_capacity(count)
+    for i in 0u64..count {
+        match rows[i] {
+            .SectionHeader { .. } => {
+                heights.push(sec_units)
+                heads.push(true)
+            }
+            .Entry { .. } => {
+                heights.push(row_units)
+                heads.push(false)
+            }
+        }
+    }
+    let cap = if count < 16u64 { 16u64 } else { count }
+    ui.VList.from(cap, 0u64, heights, heads, list_view_height(calc_active), ROW_H * 2.0)
+}
+
+pub fn sync_vlist(mut s: AppState) {
+    let calc_active = s.launcher.calc_result.is_some()
+    if s.launcher.list_rev != s.list_rev || calc_active != s.list_calc_active {
+        s.list = build_vlist(s.launcher.display_rows.view_of(), calc_active)
+        s.list_rev = s.launcher.list_rev
+        s.list_calc_active = calc_active
+    }
+    let .Some(sel_row) = s.launcher.selected_display_row() else {
+        return
+    }
+    let row_units = ui.engine.height_units(ROW_H)
+    let sec_units = ui.engine.height_units(SECTION_H)
+    let view_units = ui.engine.height_units(list_view_height(calc_active))
+    let top = 0i64
+    let sel_h = row_units
+    let has_header_above = false
+    for i in 0u64..sel_row {
+        match s.launcher.display_rows[i] {
+            .SectionHeader { .. } => {
+                top += sec_units
+                has_header_above = true
+            }
+            .Entry { .. } => {
+                top += row_units
+            }
+        }
+    }
+    let bottom = top + sel_h
+    let offset = s.list.offset()
+    let min_visible_top = if has_header_above { offset + sec_units } else { offset }
+    if sel_row == 1u64 && has_header_above {
+        let _ = s.list.scroll_to(0i64)
+    } else if top < min_visible_top {
+        let target = if has_header_above && top >= sec_units { top - sec_units } else { top }
+        let _ = s.list.scroll_to(target)
+    } else if bottom > offset + view_units {
+        let _ = s.list.scroll_to(bottom - view_units)
+    }
+}
+
+priv fn section_label(kind: sigil.core.SectionKind) -> str {
+    match kind {
+        .Favorites => "Favorites",
+        .Suggestions => "Suggestions",
+        .Commands => "Commands",
+        .Applications => "Applications",
+        .Results => "Results",
+        .WebFallbacks => "Web Search",
+    }
+}
+
+priv fn entry_badge(kind: sigil.core.EntryKind) -> str {
+    match kind {
+        .Application => "App",
+        .BuiltinCommand => "Command",
+        .SystemAction => "System",
+        .WebFallback => "Web",
+    }
+}
+
+priv fn system_action_symbol(id: str) -> str {
+    match id {
+        "sys:toggle_dark_mode" => "moon",
+        "sys:lock_screen" => "lock",
+        "sys:sleep" => "moon.zzz",
+        "sys:empty_trash" => "trash",
+        "sys:volume_up" | "sys:volume_down" | "sys:audio_output" | "sys:open_sound_settings" => "speaker.wave.2",
+        "sys:toggle_mute" => "speaker.slash",
+        "sys:open_wifi" => "wifi",
+        "sys:open_bluetooth" => "wave.3.right",
+        "sys:open_display_settings" => "display",
+        "sys:open_keyboard_settings" => "keyboard",
+        "sys:open_privacy_settings" => "hand.raised",
+        _ => "gearshape",
+    }
+}
+
+priv fn scope_badge(scope: sigil.core.ScopeFilter) -> str {
+    match scope {
+        .All => "",
+        .Applications => "Apps",
+        .Commands => "Commands",
+    }
+}
+
+priv fn primary_cta_label(l: sigil.core.Launcher) -> str {
+    match l.screen {
+        .Confirm { .. } => "Confirm",
+        .CalculatorHistory => "Copy",
+        .EmojiPicker => "Paste",
+        .Root => {
+            if l.calc_focused && l.calc_result.is_some() {
+                "Copy"
+            } else if l.arg_pill.is_some() {
+                "Search"
+            } else {
+                match l.selected_item() {
+                    .Some(item) => match item.kind {
+                        .Application => "Open",
+                        .WebFallback => "Search",
+                        .BuiltinCommand | .SystemAction => "Run",
+                    },
+                    .None => "Open",
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct RowStyles {
+    row: ui.StyleId
+    row_sel: ui.StyleId
+    title: ui.StyleId
+    title_sel: ui.StyleId
+    title_hit: ui.StyleId
+    tag: ui.StyleId
+    tag_sel: ui.StyleId
+    sub: ui.StyleId
+    run_dot: ui.StyleId
+}
+
+priv struct SharedStyles {
+    rows: RowStyles
+    list: ui.StyleId
+    sec: ui.StyleId
+    eyebrow: ui.StyleId
+    empty: ui.StyleId
+    div: ui.StyleId
+    bar: ui.StyleId
+    search: ui.StyleId
+    search_empty: ui.StyleId
+    scope: ui.StyleId
+    scope_txt: ui.StyleId
+    pill: ui.StyleId
+    pill_txt: ui.StyleId
+    crumb: ui.StyleId
+    crumb_txt: ui.StyleId
+}
+
+priv fn intern_shared_styles(mut v: ui.View<sigil.core.Input>, t: Theme, f: FontSet) -> SharedStyles {
+    let rows = RowStyles {
+        row: v.style(ui.Style {
+            hover_bg: .Some(t.hover),
+            pressed_bg: .Some(t.press),
+            border: .Some(ui.Color.clear()),
+            border_w: 1.0,
+            radius: ROW_RADIUS,
+            corners: .Squircle,
+            pad: ui.Insets.xy(8.0, 0.0),
+        }),
+        row_sel: v.style(ui.Style {
+            bg: .Some(t.selected),
+            hover_bg: .Some(t.selected_hover),
+            pressed_bg: .Some(t.press),
+            border: .Some(t.row_sel_border),
+            border_w: 1.0,
+            radius: ROW_RADIUS,
+            corners: .Squircle,
+            pad: ui.Insets.xy(8.0, 0.0),
+        }),
+        title: v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.secondary), text_trim: .Cap }),
+        title_sel: v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_medium), color: .Some(t.primary), text_trim: .Cap }),
+        title_hit: v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_semibold), color: .Some(t.primary), text_trim: .Cap }),
+        tag: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.faint), text_trim: .Cap }),
+        tag_sel: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.quiet), text_trim: .Cap }),
+        sub: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.faint), text_trim: .Cap }),
+        run_dot: v.style(ui.Style { bg: .Some(t.running_dot), radius: 1.25, corners: .Rounded }),
+    }
+    SharedStyles {
+        rows: rows,
+        list: v.style(ui.Style { pad: ui.Insets.xy(5.0, 4.0), clip_children: true, snap_children: true }),
+        sec: v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) }),
+        eyebrow: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.quiet), text_trim: .Cap }),
+        empty: v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.quiet) }),
+        div: v.style(ui.Style { bg: .Some(t.divider) }),
+        bar: v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) }),
+        search: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            border_w: 0.0,
+            color: .Some(t.primary),
+            caret_ink: .Some(t.accent_ink),
+            font: ui.Font.sized(15.0, f.ui_regular),
+            pad: ui.Insets.xy(4.0, 4.0),
+        }),
+        search_empty: v.style(ui.Style {
+            bg: .Some(ui.Color.clear()),
+            border_w: 0.0,
+            color: .Some(t.faint),
+            caret_ink: .Some(t.accent_ink),
+            font: ui.Font.sized(15.0, f.ui_regular),
+            pad: ui.Insets.xy(4.0, 4.0),
+        }),
+        scope: v.style(ui.Style {
+            bg: .Some(t.elevated),
+            border: .Some(t.keycap_border),
+            border_w: 1.0,
+            radius: PILL_RADIUS,
+            corners: .Squircle,
+            pad: ui.Insets.xy(7.0, 3.0),
+        }),
+        scope_txt: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.secondary), text_trim: .Cap }),
+        pill: v.style(ui.Style {
+            bg: .Some(t.elevated),
+            border: .Some(t.rim),
+            border_w: 1.0,
+            radius: PILL_RADIUS,
+            corners: .Squircle,
+            pad: ui.Insets.xy(8.0, 3.0),
+        }),
+        pill_txt: v.style(ui.Style { font: ui.Font.sized(11.5, f.ui_medium), color: .Some(t.primary), text_trim: .Cap }),
+        crumb: v.style(ui.Style {
+            bg: .Some(t.elevated),
+            border: .Some(t.keycap_border),
+            border_w: 1.0,
+            radius: PILL_RADIUS,
+            corners: .Squircle,
+            pad: ui.Insets.xy(7.0, 3.0),
+        }),
+        crumb_txt: v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.secondary), text_trim: .Cap }),
+    }
+}
+
+priv fn is_matched_byte(indices: [u64], byte_pos: u64) -> bool {
+    for k in 0u64..indices.len() {
+        if indices[k] == byte_pos {
+            return true
+        }
+    }
+    false
+}
+
+priv fn draw_title_runs(
+    mut v: ui.View<sigil.core.Input>,
+    row_key: str,
+    title: view str,
+    indices: [u64],
+    plain_st: ui.StyleId,
+    hit_st: ui.StyleId,
+) {
+    if indices.is_empty() {
+        v.text("t:$row_key", title, plain_st)
+        return
+    }
+    let owned = title.to_owned()
+    let n = owned.len()
+    v.row("tr:$row_key", ui.Box { w: .Hug, h: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        let pos = 0u64
+        let seg_idx = 0u64
+        while pos < n {
+            let start = pos
+            let hit = is_matched_byte(indices, pos)
+            while pos < n && is_matched_byte(indices, pos) == hit {
+                let d = std.text.decode_char(owned, pos)
+                let step = if d.len > 0u64 { d.len } else { 1u64 }
+                pos += step
+            }
+            if pos > start && owned.is_char_boundary(start) && owned.is_char_boundary(pos) {
+                let seg: view str = owned[start..pos]
+                let st = if hit { hit_st } else { plain_st }
+                v.text("ts:$row_key:$seg_idx", seg, st)
+                seg_idx += 1u64
+            }
+        }
+    }
+}
+
+priv fn draw_kbd_chip(mut v: ui.View<sigil.core.Input>, key: str, glyph: str, t: Theme, fonts: FontSet) {
+    let is_word = glyph == "Tab" || glyph == "Esc"
+    let cap_st = v.style(ui.Style {
+        bg: .Some(t.keycap_bg),
+        border: .Some(t.keycap_border),
+        border_w: 1.0,
+        radius: KEYCAP_RADIUS,
+        corners: .Squircle,
+        pad: if is_word { ui.Insets.xy(5.0, 0.0) } else { ui.Insets.zero() },
+    })
+    let cap_txt = v.style(ui.Style {
+        font: ui.Font.sized(10.5, fonts.ui_medium),
+        color: .Some(t.quiet),
+        text_trim: .Cap,
+    })
+    let w_sz = if is_word { ui.Sizing.Hug } else { ui.Sizing.Fixed { pt: 18.0 } }
+    v.row(key, ui.Box { style: cap_st, w: w_sz, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.text("k:$key", glyph, cap_txt)
+    }
+}
+
+priv struct FooterHint {
+    key: str
+    label: str
+    k1: str
+    k2: str = ""
+    emphasized: bool = false
+}
+
+priv fn draw_footer_hint(
+    mut v: ui.View<sigil.core.Input>,
+    hint: FooterHint,
+    t: Theme,
+    fonts: FontSet,
+) {
+    let lbl_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, fonts.ui_medium),
+        color: .Some(if hint.emphasized { t.primary } else { t.quiet }),
+        text_trim: .Cap,
+    })
+    v.row(hint.key, ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        v.text("fl:${hint.key}", hint.label, lbl_st)
+        v.row("fk:${hint.key}", ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+            draw_kbd_chip(mut v, "${hint.key}_1", hint.k1, t, fonts)
+            if !hint.k2.is_empty() {
+                draw_kbd_chip(mut v, "${hint.key}_2", hint.k2, t, fonts)
+            }
+        }
+    }
+}
+
+priv fn draw_footer_sep(mut v: ui.View<sigil.core.Input>, key: str, t: Theme) {
+    let wrap_st = v.style(ui.Style { pad: ui.Insets.xy(4.0, 0.0) })
+    let line_st = v.style(ui.Style { bg: .Some(t.divider) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: wrap_st }) { mut v =>
+        v.rect("ln:$key", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 12.0 }, style: line_st })
+    }
+}
+
+priv fn draw_shortcut_chips(mut v: ui.View<sigil.core.Input>, key: str, shortcut: str, t: Theme, fonts: FontSet) {
+    let n = shortcut.len()
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+        let pos = 0u64
+        let idx = 0u64
+        while pos < n {
+            let d = std.text.decode_char(shortcut, pos)
+            let step = if d.len > 0u64 { d.len } else { 1u64 }
+            let end = pos + step
+            if end <= n && shortcut.is_char_boundary(pos) && shortcut.is_char_boundary(end) {
+                let seg: view str = shortcut[pos..end]
+                draw_kbd_chip(mut v, "${key}_$idx", seg.to_owned(), t, fonts)
+                idx += 1u64
+            }
+            pos = end
+        }
+    }
+}
+
+priv fn draw_pane_header(
+    mut v: ui.View<sigil.core.Input>,
+    prefix: str,
+    label: str,
+    count_str: str,
+    sec_st: ui.StyleId,
+    eyebrow_st: ui.StyleId,
+) {
+    v.row("${prefix}_hdr", ui.Box { w: .Fill, h: .Fixed { pt: SECTION_H }, align: .Center, style: sec_st }) { mut v =>
+        v.text("${prefix}_lbl", label, eyebrow_st)
+        v.spacer("${prefix}_sp", .Fill, .Fixed { pt: 1.0 })
+        v.text("${prefix}_cnt", count_str, eyebrow_st)
+    }
+}
+
+priv struct CrumbSearchHeader {
+    prefix: str
+    label: str
+    placeholder: str
+    value: str
+}
+
+priv fn draw_crumb_search_header(
+    mut v: ui.View<sigil.core.Input>,
+    hdr: CrumbSearchHeader,
+    font_size: f32,
+    f: FontSet,
+    ss: SharedStyles,
+) {
+    v.row("${hdr.prefix}_crumb", ui.Box { w: .Hug, h: .Hug, align: .Center, style: ss.crumb }) { mut v =>
+        v.text("${hdr.prefix}_crumb_txt", hdr.label, ss.crumb_txt)
+    }
+    v.on_click(.Back)
+    let field_st = if hdr.value.is_empty() { ss.search_empty } else { ss.search }
+    v.field(
+        "search",
+        hdr.placeholder,
+        hdr.value,
+        ui.FieldSpec {
+            w: .Fill,
+            h: .Fixed { pt: 34.0 },
+            font: .Some(ui.Font.sized(font_size, f.ui_regular)),
+            style: field_st,
+        },
+        |move next| .QueryChanged { query: move next },
+    )
+}
+
+priv fn draw_section_header(
+    mut v: ui.View<sigil.core.Input>,
+    key: str,
+    kind: sigil.core.SectionKind,
+    _count: u64,
+    opaque_bg: bool,
+    t: Theme,
+    _f: FontSet,
+    ss: SharedStyles,
+) {
+    let sec_st = if opaque_bg {
+        v.style(ui.Style { bg: .Some(t.base), pad: ui.Insets.xy(8.0, 0.0) })
+    } else {
+        ss.sec
+    }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: SECTION_H }, align: .Center, style: sec_st }) { mut v =>
+        v.text("lbl:$key", section_label(kind), ss.eyebrow)
+    }
+}
+
+priv fn draw_calc_hero(
+    mut v: ui.View<sigil.core.Input>,
+    calc: sigil.core.CalcResult,
+    focused: bool,
+    t: Theme,
+    f: FontSet,
+) {
+    let wrap_st = v.style(ui.Style { pad: ui.Insets { left: 5.0, top: 6.0, right: 5.0, bottom: 2.0 } })
+    let card_st = v.style(ui.Style {
+        bg: .Some(if focused { t.selected } else { t.hover }),
+        border: .Some(if focused { t.focus_border } else { t.divider }),
+        border_w: 1.0,
+        radius: CARD_RADIUS,
+        corners: .Squircle,
+        pad: ui.Insets.xy(12.0, 10.0),
+    })
+    let eyebrow_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, f.ui_medium),
+        color: .Some(if focused { t.secondary } else { t.quiet }),
+        text_trim: .Cap,
+    })
+    let cat_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.quiet), text_trim: .Cap })
+    let ans_st = v.style(ui.Style { font: ui.Font.sized(22.0, f.mono), color: .Some(t.primary), text_trim: .Cap })
+    let detail_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.quiet), text_trim: .Cap })
+
+    v.col("calc_wrap", ui.Box { w: .Fill, h: .Hug, style: wrap_st }) { mut v =>
+        v.col("calc_card", ui.Box { w: .Fill, h: .Fixed { pt: 70.0 }, gap: 6.0, justify: .Center, style: card_st }) { mut v =>
+            v.row("calc_top", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("calc_eye", "Calculator", eyebrow_st)
+                v.spacer("calc_sp", .Fill, .Fixed { pt: 1.0 })
+                v.text("calc_cat", sigil.core.calc_category_label(calc.category), cat_st)
+            }
+            v.row("calc_main", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .End }) { mut v =>
+                v.text("calc_ans", calc.answer, ans_st)
+                v.spacer("calc_msp", .Fill, .Fixed { pt: 1.0 })
+                v.text("calc_det", calc.detail, detail_st)
+            }
+        }
+        v.on_click(.ActivateCalcCard)
+    }
+}
+
+priv fn draw_calc_history_screen(
+    mut v: ui.View<sigil.core.Input>,
+    s: AppState,
+    t: Theme,
+    f: FontSet,
+    ss: SharedStyles,
+) {
+    let expr_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.secondary), text_trim: .Cap })
+    let expr_sel_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_medium), color: .Some(t.primary), text_trim: .Cap })
+    let ans_st = v.style(ui.Style { font: ui.Font.sized(13.0, f.mono), color: .Some(t.primary), text_trim: .Cap })
+    let cat_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.faint), text_trim: .Cap })
+
+    let filtered = s.launcher.filtered_calc_history()
+    let count = filtered.len()
+
+    v.col("calc_hist", ui.Box { w: .Fill, h: .Fill, style: ss.list }) { mut v =>
+        draw_pane_header(mut v, "ch", "Calculator History", "$count", ss.sec, ss.eyebrow)
+        if count == 0u64 {
+            v.col("ch_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("ch_empty_txt", "No calculations saved", ss.empty)
+            }
+        } else {
+            let sel = s.launcher.calc_history_selected
+            v.scroll("ch_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0u64..count {
+                    let item = s.launcher.calc_history[filtered[i]]
+                    let is_sel = i == sel
+                    let r_st = if is_sel { ss.rows.row_sel } else { ss.rows.row }
+                    let e_st = if is_sel { expr_sel_st } else { expr_st }
+                    let sym_tint = ui.IconTint.Color { color: if is_sel { t.primary } else { t.quiet } }
+                    v.row("ch_row:$i", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: r_st }) { mut v =>
+                        v.system_symbol("ch_ico:$i", "plus.forwardslash.minus", 18.0, 13.0, 1u8, sym_tint)
+                        v.text("ch_expr:$i", item.expression, e_st)
+                        v.spacer("ch_rsp:$i", .Fill, .Fixed { pt: 1.0 })
+                        v.text("ch_ans:$i", item.answer, ans_st)
+                        v.text("ch_cat:$i", item.category, cat_st)
+                    }
+                    v.on_click(.ActivateCalcHistoryRow { index: i })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_entry_row(
+    mut v: ui.View<sigil.core.Input>,
+    s: AppState,
+    t: Theme,
+    row_key: str,
+    hit_index: u64,
+    section: sigil.core.SectionKind,
+    _slot: u8,
+    rs: RowStyles,
+) {
+    let .Some(hit) = s.launcher.results.get_view(hit_index) else {
+        return
+    }
+    let .Some(item) = s.launcher.catalog.get_view(hit.entry_index) else {
+        return
+    }
+    let is_sel = !s.launcher.calc_focused && hit_index == s.launcher.selected
+    let r_st = if is_sel { rs.row_sel } else { rs.row }
+    let plain_st = if is_sel { rs.title_sel } else { rs.title }
+    let right_tag_st = if is_sel { rs.tag_sel } else { rs.tag }
+    let sym_tint = ui.IconTint.Color { color: if is_sel { t.primary } else { t.quiet } }
+    let is_running = (item.kind is .Application) && s.launcher.is_app_running(item.bundle_id)
+    let dot_wrap_st = v.style(ui.Style { pad: ui.Insets { bottom: 1.5 } })
+
+    v.row("row:$row_key", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: r_st }) { mut v =>
+        match item.kind {
+            .Application => {
+                v.stack("ico_wrap:$row_key", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fill }) { mut v =>
+                    v.col("ico_c:$row_key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if !item.path.is_empty() {
+                            if s.app_icons.get_view_str(item.path) is .Some(img_id) {
+                                v.image("ico:$row_key", ui.Size { w: 20.0, h: 20.0 }, img_id)
+                            } else {
+                                v.icon(
+                                    "ico:$row_key",
+                                    item.path,
+                                    ui.Size { w: 20.0, h: 20.0 },
+                                    ui.IconSpec { kind: .File, weight: 0u8, pt_size: 20.0, tint: .Native { alpha: 1.0 } },
+                                )
+                            }
+                        } else {
+                            v.system_symbol("ico:$row_key", "app", 18.0, 13.5, 1u8, sym_tint)
+                        }
+                    }
+                    if is_running {
+                        v.col("run_w:$row_key", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, style: dot_wrap_st }) { mut v =>
+                            v.rect("run:$row_key", ui.Box { w: .Fixed { pt: 3.5 }, h: .Fixed { pt: 2.5 }, style: rs.run_dot })
+                        }
+                    }
+                }
+            }
+            .SystemAction => {
+                v.system_symbol("ico:$row_key", system_action_symbol(item.id), 18.0, 13.5, 1u8, sym_tint)
+            }
+            .WebFallback => {
+                v.system_symbol("ico:$row_key", "magnifyingglass", 18.0, 13.5, 1u8, sym_tint)
+            }
+            .BuiltinCommand => {
+                v.system_symbol("ico:$row_key", "command", 18.0, 13.0, 1u8, sym_tint)
+            }
+        }
+
+        if section is .WebFallbacks && !s.launcher.query.trim().is_empty() {
+            let q = s.launcher.query.trim()
+            v.text("wf:$row_key", "${item.title} for \"$q\"", plain_st)
+        } else {
+            draw_title_runs(mut v, row_key, item.title, hit.match_indices.view_of(), plain_st, rs.title_hit)
+        }
+
+        v.spacer("sp:$row_key", .Fill, .Fixed { pt: 1.0 })
+        v.text("tag:$row_key", entry_badge(item.kind), right_tag_st)
+    }
+    v.on_click(.ActivateRow { hit_index: hit_index })
+}
+
+priv fn draw_action_panel(
+    mut v: ui.View<sigil.core.Input>,
+    t: Theme,
+    f: FontSet,
+    ss: SharedStyles,
+    header_title: str,
+    selected: u64,
+    actions: [sigil.core.ActionItem],
+) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(t.scrim),
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 10.0, bottom: FOOTER_H + 6.0 },
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(t.overlay),
+        border: .Some(t.rim),
+        border_w: 1.0,
+        radius: PANEL_RADIUS,
+        corners: .Squircle,
+        shadow_blur: 20.0,
+        shadow_dy: 6.0,
+        shadow_alpha: if t.dark { 0.42 } else { 0.16 },
+        pad: ui.Insets.xy(5.0, 5.0),
+    })
+    let hdr_st = v.style(ui.Style { pad: ui.Insets.xy(7.0, 5.0) })
+    let eyebrow_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.quiet), text_trim: .Cap })
+    let row_st = v.style(ui.Style { hover_bg: .Some(t.hover), pressed_bg: .Some(t.press), border: .Some(ui.Color.clear()), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle, pad: ui.Insets.xy(7.0, 0.0) })
+    let row_sel_st = v.style(ui.Style { bg: .Some(t.selected), hover_bg: .Some(t.selected_hover), pressed_bg: .Some(t.press), border: .Some(t.row_sel_border), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle, pad: ui.Insets.xy(7.0, 0.0) })
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.secondary), text_trim: .Cap })
+    let lbl_sel_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_medium), color: .Some(t.primary), text_trim: .Cap })
+    let lbl_destr_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_medium), color: .Some(t.accent_ink), text_trim: .Cap })
+
+    v.col("ap_scrim", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, style: scrim_st }) { mut v =>
+        v.on_click(.ToggleActionPanel)
+        v.col("ap_card", ui.Box { w: .Fixed { pt: 256.0 }, h: .Hug, style: card_st }) { mut v =>
+            v.row("ap_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, style: hdr_st }) { mut v =>
+                v.text("ap_title", sigil.core.format_preview(header_title, 26u64), eyebrow_st)
+                v.spacer("ap_hsp", .Fill, .Fixed { pt: 1.0 })
+                v.text("ap_hk", "⌘K", eyebrow_st)
+            }
+            v.rect("ap_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: ss.div })
+            for i in 0u64..actions.len() {
+                let act = actions[i]
+                let is_sel = i == selected
+                let r_st = if is_sel { row_sel_st } else { row_st }
+                let t_st = if act.destructive {
+                    lbl_destr_st
+                } else if is_sel {
+                    lbl_sel_st
+                } else {
+                    lbl_st
+                }
+                v.row("ap_row:$i", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: r_st }) { mut v =>
+                    v.text("ap_lbl:$i", act.label, t_st)
+                    v.spacer("ap_sp:$i", .Fill, .Fixed { pt: 1.0 })
+                    if !act.shortcut.is_empty() {
+                        draw_shortcut_chips(mut v, "ap_sc:$i", act.shortcut, t, f)
+                    }
+                }
+                v.on_click(.ExecuteAction { index: i })
+            }
+        }
+    }
+}
+
+priv fn draw_emoji_screen(
+    mut v: ui.View<sigil.core.Input>,
+    s: AppState,
+    t: Theme,
+    f: FontSet,
+    ss: SharedStyles,
+) {
+    let count = s.launcher.emoji_results.len()
+    let sec_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    let grid_wrap_st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), clip_children: true })
+    let tone_st = v.style(ui.Style { font: ui.Font.sized(10.5, f.ui_medium), color: .Some(t.secondary), text_trim: .Cap })
+    let cell_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.hover), pressed_bg: .Some(t.press), border: .Some(ui.Color.clear()), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle })
+    let cell_sel_st = v.style(ui.Style { bg: .Some(t.selected), hover_bg: .Some(t.selected_hover), border: .Some(t.row_sel_border), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle })
+    let sym_st = v.style(ui.Style { font: ui.Font.sized(22.0, f.mono), color: .Some(t.primary), text_trim: .Cap })
+    let empty_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.quiet) })
+    let name_st = v.style(ui.Style { font: ui.Font.sized(11.5, f.ui_medium), color: .Some(t.primary), text_trim: .Cap })
+    let kw_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_regular), color: .Some(t.quiet), text_trim: .Cap })
+
+    let cols = sigil.core.EMOJI_GRID_COLS
+    let total_rows = (count + cols - 1u64) / cols
+    let sel = s.launcher.emoji_selected
+    let cat_lbl = s.launcher.emoji_category.label()
+    let tone_lbl = s.launcher.emoji_skin_tone.label()
+
+    v.col("emoji_pane", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("em_hdr", ui.Box { w: .Fill, h: .Fixed { pt: SECTION_H }, gap: 8.0, align: .Center, style: sec_st }) { mut v =>
+            v.text("em_lbl", "Emoji · $cat_lbl", ss.eyebrow)
+            v.spacer("em_sp", .Fill, .Fixed { pt: 1.0 })
+            if !(s.launcher.emoji_skin_tone is .Default) {
+                v.text("em_tone", "Tone: $tone_lbl", tone_st)
+            }
+            v.text("em_cnt", "$count", ss.eyebrow)
+        }
+
+        if count == 0u64 {
+            v.col("em_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("em_empty_txt", "No emoji or symbols match", empty_st)
+            }
+        } else {
+            v.scroll("em_grid", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: grid_wrap_st }) { mut v =>
+                for row_i in 0u64..total_rows {
+                    let row_start = row_i * cols
+                    v.row("em_r:$row_i", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 }, gap: 6.0, align: .Center }) { mut v =>
+                        for col_i in 0u64..cols {
+                            let idx = row_start + col_i
+                            if idx >= count {
+                                v.spacer("em_pad:$row_i:$col_i", .Fixed { pt: 74.0 }, .Fixed { pt: 58.0 })
+                            } else {
+                                let entry = s.launcher.emoji_entries[s.launcher.emoji_results[idx]]
+                                let glyph = sigil.core.apply_skin_tone(entry.glyph, entry.supports_skin_tone, s.launcher.emoji_skin_tone)
+                                let is_sel = idx == sel
+                                let c_st = if is_sel { cell_sel_st } else { cell_st }
+                                v.col("em_c:$idx", ui.Box { w: .Fixed { pt: 74.0 }, h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center, style: c_st }) { mut v =>
+                                    if entry.is_symbol {
+                                        v.text("em_sym:$idx", glyph, sym_st)
+                                    } else {
+                                        v.icon(
+                                            "em_ico:$idx",
+                                            glyph,
+                                            ui.Size { w: 30.0, h: 30.0 },
+                                            ui.IconSpec { kind: .Emoji, weight: 0u8, pt_size: 26.0, tint: .Native { alpha: 1.0 } },
+                                        )
+                                    }
+                                }
+                                v.on_click(.EmojiSelect { index: idx })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        v.rect("em_bdiv", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: ss.div })
+        v.row("em_bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: ss.bar }) { mut v =>
+            match s.launcher.selected_emoji() {
+                .Some(entry) => {
+                    let rendered = sigil.core.apply_skin_tone(entry.glyph, entry.supports_skin_tone, s.launcher.emoji_skin_tone)
+                    if entry.is_symbol {
+                        v.text("em_pv_s", rendered, name_st)
+                    } else {
+                        v.icon(
+                            "em_pv_i",
+                            rendered,
+                            ui.Size { w: 18.0, h: 18.0 },
+                            ui.IconSpec { kind: .Emoji, weight: 0u8, pt_size: 16.0, tint: .Native { alpha: 1.0 } },
+                        )
+                    }
+                    v.text("em_name", entry.name, name_st)
+                    v.spacer("em_bsp", .Fill, .Fixed { pt: 1.0 })
+                    v.text("em_kw", sigil.core.format_preview(entry.keywords, 32u64), kw_st)
+                    if entry.supports_skin_tone {
+                        v.text("em_tind", tone_lbl, tone_st)
+                    }
+                }
+                .None => {
+                    v.text("em_none", "None selected", kw_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_confirm_modal(mut v: ui.View<sigil.core.Input>, t: Theme, f: FontSet, prompt: str) {
+    let scrim_st = v.style(ui.Style { bg: .Some(t.scrim) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(t.overlay),
+        border: .Some(t.rim),
+        border_w: 1.0,
+        radius: PANEL_RADIUS,
+        corners: .Squircle,
+        shadow_blur: 20.0,
+        shadow_dy: 6.0,
+        shadow_alpha: if t.dark { 0.42 } else { 0.16 },
+        pad: ui.Insets.xy(16.0, 14.0),
+    })
+    let eyebrow_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_semibold), color: .Some(t.accent_ink), text_trim: .Cap })
+    let prompt_st = v.style(ui.Style { font: ui.Font.sized(12.5, f.ui_regular), color: .Some(t.primary) })
+
+    let ok_btn_st = v.style(ui.Style {
+        bg: .Some(t.accent_fill),
+        radius: PILL_RADIUS,
+        corners: .Squircle,
+        pad: ui.Insets.xy(11.0, 5.0),
+    })
+    let ok_txt_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, f.ui_semibold),
+        color: .Some(t.stamp_ink),
+        text_trim: .Cap,
+    })
+
+    v.col("cf_scrim", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: scrim_st }) { mut v =>
+        v.col("cf_card", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+            v.text("cf_eyebrow", "Confirm action", eyebrow_st)
+            v.text("cf_prompt", prompt, prompt_st)
+            v.row("cf_btns", ui.Box { w: .Fill, h: .Hug, gap: 10.0, justify: .End, align: .Center }) { mut v =>
+                v.row("cf_cancel", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    draw_footer_hint(mut v, FooterHint { key: "cf_kc_esc", label: "Cancel", k1: "Esc" }, t, f)
+                }
+                v.on_click(.ConfirmCancel)
+                v.row("cf_ok", ui.Box { w: .Hug, h: .Hug, align: .Center, style: ok_btn_st }) { mut v =>
+                    v.text("cf_ok_txt", "Confirm", ok_txt_st)
+                }
+                v.on_click(.ConfirmAccept)
+            }
+        }
+    }
+}
+
+priv fn bind_emoji_keys(mut v: ui.View<sigil.core.Input>) {
+    v.on_key(.Right, ui.Mods {}, .SelectNext)
+    v.on_key(.Left, ui.Mods {}, .SelectPrev)
+    v.on_key(.Down, ui.Mods {}, .EmojiMoveRow { delta: 1i64 })
+    v.on_key(.Up, ui.Mods {}, .EmojiMoveRow { delta: -1i64 })
+    v.on_key(.Char { ch: 110u32 }, ui.Mods { ctrl: true }, .SelectNext)
+    v.on_key(.Char { ch: 112u32 }, ui.Mods { ctrl: true }, .EmojiCycleCategory)
+    v.on_key(.Char { ch: 116u32 }, ui.Mods { ctrl: true }, .EmojiCycleSkinTone)
+    v.on_key(.Enter, ui.Mods {}, .EmojiPasteSelected)
+    v.on_key(.Enter, ui.Mods { ctrl: true }, .EmojiCopySelected)
+    v.on_key(.Escape, ui.Mods {}, .Back)
+}
+
+priv fn bind_field_keys(mut v: ui.View<sigil.core.Input>, on_calc_history: bool) {
+    v.on_key(.Down, ui.Mods {}, .SelectNext)
+    v.on_key(.Char { ch: 110u32 }, ui.Mods { ctrl: true }, .SelectNext)
+    v.on_key(.Char { ch: 106u32 }, ui.Mods { ctrl: true }, .SelectNext)
+    v.on_key(.Up, ui.Mods {}, .SelectPrev)
+    if !on_calc_history {
+        v.on_key(.Up, ui.Mods { opt: true }, .HistoryPrev)
+        v.on_key(.Down, ui.Mods { opt: true }, .HistoryNext)
+    }
+    v.on_key(.Char { ch: 107u32 }, ui.Mods { ctrl: true }, .ToggleActionPanel)
+    v.on_key(.Char { ch: 107u32 }, ui.Mods { cmd: true }, .ToggleActionPanel)
+    v.on_key(.Char { ch: 112u32 }, ui.Mods { ctrl: true }, .CycleScope)
+    v.on_key(.Char { ch: 116u32 }, ui.Mods { ctrl: true }, .UndoToast)
+    v.on_key(.Tab, ui.Mods {}, .EnterArgPill)
+    for slot_num in 1u8..10u8 {
+        v.on_key(.Char { ch: 48u32 + slot_num.to_u32() }, ui.Mods { ctrl: true }, .QuickPick { slot: slot_num })
+    }
+    v.on_key(.Enter, ui.Mods {}, .Activate { new_instance: false })
+    v.on_key(.Enter, ui.Mods { shift: true }, .Activate { new_instance: true })
+    v.on_key(.Escape, ui.Mods {}, .Back)
+}
+
+priv fn bind_vertical_drag(mut v: ui.View<sigil.core.Input>, dragging: bool) {
+    v.on_input(|move e| {
+        match e.kind {
+            .Down { button: .Left, clicks } => {
+                if clicks >= 2u32 {
+                    .Send(.PanelDrag { phase: 3u8 })
+                } else {
+                    .Send(.PanelDrag { phase: 0u8 })
+                }
+            }
+            .Move => {
+                if dragging {
+                    .Send(.PanelDrag { phase: 1u8 })
+                } else {
+                    .Pass
+                }
+            }
+            .Up { button: .Left } | .Cancel => {
+                if dragging {
+                    .Send(.PanelDrag { phase: 2u8 })
+                } else {
+                    .Pass
+                }
+            }
+            _ => .Pass,
+        }
+    })
+}
+
+priv fn sigil_draw(s: AppState, mut v: ui.View<sigil.core.Input>) {
+    let t = s.theme
+    let f = s.fonts
+    let ss = intern_shared_styles(mut v, t, f)
+
+    let use_opaque = s.headless || t.reduce_transparency
+    let grad_top = if use_opaque { t.surface_top_opaque } else { t.surface_top }
+    let grad_bot = if use_opaque { t.surface_bottom_opaque } else { t.surface_bottom }
+
+    let root_st = if s.headless {
+        v.style(ui.Style {
+            border: .Some(t.rim),
+            border_w: 1.0,
+            radius: PANEL_RADIUS,
+            corners: .Squircle,
+            clip_children: true,
+            snap_children: true,
+        })
+    } else {
+        v.style(ui.Style {
+            radius: 0.0,
+            border_w: 0.0,
+            clip_children: true,
+            snap_children: true,
+        })
+    }
+    let grad_st = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: grad_top,
+            to: grad_bot,
+            vertical: true,
+            rim_alpha: 0.0,
+        }),
+    })
+    let spec_wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 1.0, top: 1.0, right: 1.0, bottom: 0.0 },
+    })
+    let spec_st = v.style(ui.Style { bg: .Some(t.specular) })
+    let header_st = v.style(ui.Style { pad: ui.Insets { left: 8.0, top: 5.0, right: 8.0, bottom: 5.0 } })
+    let footer_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    let toast_info_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.secondary), text_trim: .Cap })
+    let toast_err_st = v.style(ui.Style { font: ui.Font.sized(11.0, f.ui_medium), color: .Some(t.accent_ink), text_trim: .Cap })
+
+    let compact = s.launcher.is_compact()
+    let total_rows = s.launcher.display_rows.len()
+    let selected_is_web = match s.launcher.selected_item() {
+        .Some(it) => it.kind is .WebFallback,
+        .None => false,
+    }
+
+    v.stack("frame", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.rect("bg_grad", ui.Box { w: .Fill, h: .Fill, style: grad_st })
+        v.col("top_spec_wrap", ui.Box { w: .Fill, h: .Fill, style: spec_wrap_st }) { mut v =>
+            v.rect("top_spec", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: spec_st })
+        }
+        v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: 6.0, align: .Center, style: header_st }) { mut v =>
+                match s.launcher.screen {
+                    .EmojiPicker => {
+                        draw_crumb_search_header(mut v, CrumbSearchHeader { prefix: "em", label: "Emoji", placeholder: "Search emoji & symbols...", value: s.launcher.query.clone() }, 14.5, f, ss)
+                        bind_emoji_keys(mut v)
+                        let cat_b = s.launcher.emoji_category.label()
+                        if !(s.launcher.emoji_category is .All) {
+                            v.row("em_cat_pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: ss.scope }) { mut v =>
+                                v.text("em_cat_txt", cat_b, ss.scope_txt)
+                            }
+                            v.on_click(.EmojiCycleCategory)
+                        }
+                    }
+                    .CalculatorHistory => {
+                        draw_crumb_search_header(mut v, CrumbSearchHeader { prefix: "ch", label: "Calculator", placeholder: "Filter calculator history...", value: s.launcher.query.clone() }, 14.5, f, ss)
+                        bind_field_keys(mut v, true)
+                    }
+                    .Root | .Confirm { .. } => {
+                        if s.launcher.arg_pill is .Some(pill) {
+                            v.row("arg_pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: ss.pill }) { mut v =>
+                                v.text("arg_pill_lbl", pill.label, ss.pill_txt)
+                            }
+                            let ap_st = if pill.arg_query.is_empty() { ss.search_empty } else { ss.search }
+                            v.field(
+                                "arg_search",
+                                "Type search argument...",
+                                pill.arg_query,
+                                ui.FieldSpec {
+                                    w: .Fill,
+                                    h: .Fixed { pt: 34.0 },
+                                    font: .Some(ui.Font.sized(15.0, f.ui_regular)),
+                                    style: ap_st,
+                                },
+                                |move next| .ArgQueryChanged { query: move next },
+                            )
+                            bind_field_keys(mut v, false)
+                        } else {
+                            v.row("hdr_grab_l", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.system_symbol("hdr_search_ico", "magnifyingglass", 16.0, 13.5, 1u8, .Color { color: t.quiet })
+                            }
+                            let root_search_st = if s.launcher.query.is_empty() { ss.search_empty } else { ss.search }
+                            v.field(
+                                "search",
+                                "Search apps, commands, or calculate...",
+                                s.launcher.query,
+                                ui.FieldSpec {
+                                    w: .Fill,
+                                    h: .Fixed { pt: 34.0 },
+                                    font: .Some(ui.Font.sized(15.0, f.ui_regular)),
+                                    style: root_search_st,
+                                },
+                                |move next| .QueryChanged { query: move next },
+                            )
+                            bind_field_keys(mut v, false)
+                            let sb = scope_badge(s.launcher.scope)
+                            if !sb.is_empty() {
+                                v.row("scope_pill", ui.Box { w: .Hug, h: .Hug, align: .Center, style: ss.scope }) { mut v =>
+                                    v.text("scope_txt", sb, ss.scope_txt)
+                                }
+                                v.on_click(.CycleScope)
+                            }
+                            v.row("hdr_grab_r", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
+                                v.system_symbol("hdr_grip_ico", "equal", 13.0, 10.5, 1u8, .Color { color: t.faint })
+                            }
+                        }
+                    }
+                }
+            }
+            bind_vertical_drag(mut v, s.drag_active)
+
+            if !compact {
+                v.rect("hdr_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: ss.div })
+
+                match s.launcher.screen {
+                    .EmojiPicker => draw_emoji_screen(mut v, s, t, f, ss),
+                    .CalculatorHistory => draw_calc_history_screen(mut v, s, t, f, ss),
+                    .Root | .Confirm { .. } => {
+                        if s.launcher.calc_result is .Some(calc) {
+                            draw_calc_hero(mut v, calc, s.launcher.calc_focused, t, f)
+                        }
+                        if total_rows == 0u64 {
+                            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                                let msg = if s.launcher.query.is_empty() {
+                                    "No entries available"
+                                } else {
+                                    "No matches for \"${s.launcher.query}\""
+                                }
+                                v.text("empty_txt", msg, ss.empty)
+                            }
+                        } else {
+                            let at = s.list.shown()
+                            v.list("results", ui.Box { w: .Fill, h: .Fill, style: ss.list }, at) { mut v =>
+                                let end = if at.end > total_rows { total_rows } else { at.end }
+                                for i in at.first..end {
+                                    match s.launcher.display_rows[i] {
+                                        .SectionHeader { kind, count } => {
+                                            draw_section_header(mut v, "hdr:$i", kind, count, false, t, f, ss)
+                                        }
+                                        .Entry { hit_index, section, slot } => {
+                                            draw_entry_row(mut v, s, t, "$i", hit_index, section, slot, ss.rows)
+                                        }
+                                    }
+                                }
+                                if at.sticky is .Some(st) && st.row < total_rows {
+                                    if s.launcher.display_rows[st.row] is .SectionHeader { kind, count } {
+                                        draw_section_header(mut v, "sticky:${st.row}", kind, count, s.list.offset() > 0i64, t, f, ss)
+                                    }
+                                }
+                            }
+                            v.on_input(|move e| {
+                                match e.kind {
+                                    .Wheel { dy, .. } => {
+                                        if dy != 0.0 {
+                                            let d16 = std.f32.round(dy * 16.0).to_i32()
+                                            let clamped = if d16 == 0i32 {
+                                                if dy > 0.0 { 1i32 } else { -1i32 }
+                                            } else {
+                                                d16
+                                            }
+                                            .Send(.ScrollList { dy_16: clamped })
+                                        } else {
+                                            .Pass
+                                        }
+                                    }
+                                    _ => .Pass,
+                                }
+                            })
+                        }
+                    }
+                }
+
+                v.rect("ftr_div", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: ss.div })
+
+                v.row("footer", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, gap: 8.0, align: .Center, style: footer_st }) { mut v =>
+                    if s.launcher.toast is .Some(ts) {
+                        let t_st = if ts.kind is .Error { toast_err_st } else { toast_info_st }
+                        v.text("toast_msg", ts.message, t_st)
+                        if ts.undo.is_some() {
+                            v.row("toast_undo", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                                draw_footer_hint(mut v, FooterHint { key: "kc_undo", label: "Undo", k1: "⌃", k2: "T" }, t, f)
+                            }
+                            v.on_click(.UndoToast)
+                        }
+                    }
+                    v.spacer("f_sp", .Fill, .Fixed { pt: 1.0 })
+                    draw_footer_hint(mut v, FooterHint { key: "kc_open", label: primary_cta_label(s.launcher), k1: "↵", emphasized: true }, t, f)
+                    match s.launcher.screen {
+                        .CalculatorHistory => {}
+                        .EmojiPicker => {
+                            draw_footer_sep(mut v, "fs_e1", t)
+                            draw_footer_hint(mut v, FooterHint { key: "kc_ecat", label: "Group", k1: "⌃", k2: "P" }, t, f)
+                            draw_footer_sep(mut v, "fs_e2", t)
+                            draw_footer_hint(mut v, FooterHint { key: "kc_etone", label: "Tone", k1: "⌃", k2: "T" }, t, f)
+                        }
+                        .Root | .Confirm { .. } => {
+                            if !s.launcher.calc_focused && selected_is_web && s.launcher.arg_pill.is_none() {
+                                draw_footer_sep(mut v, "fs_tab", t)
+                                draw_footer_hint(mut v, FooterHint { key: "kc_tab", label: "Arg", k1: "Tab" }, t, f)
+                            }
+                            draw_footer_sep(mut v, "fs_act", t)
+                            draw_footer_hint(mut v, FooterHint { key: "kc_act", label: "Actions", k1: "⌘", k2: "K" }, t, f)
+                        }
+                    }
+                }
+                bind_vertical_drag(mut v, s.drag_active)
+            }
+        }
+
+        if s.launcher.action_panel is .Open { selected, actions, .. } {
+            let ap_title = match s.launcher.selected_item() {
+                .Some(it) => it.title.to_owned(),
+                .None => "Actions",
+            }
+            draw_action_panel(mut v, t, f, ss, ap_title, selected, actions.view_of())
+        }
+
+        if s.launcher.screen is .Confirm { prompt, .. } {
+            draw_confirm_modal(mut v, t, f, prompt)
+        }
+    }
+}
