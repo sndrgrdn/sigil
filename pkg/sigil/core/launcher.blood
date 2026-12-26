@@ -1,0 +1,1235 @@
+namespace sigil.core
+
+priv const MAX_CALC_HISTORY: u64 = 100u64
+
+pub struct Launcher {
+    pub open: bool
+    pub screen: Screen
+    pub query: str
+    pub scope: ScopeFilter
+    pub catalog: Catalog
+    pub engine: SearchEngine
+    pub personalization: Personalization
+    pub results: Vec<SearchHit>
+    pub display_rows: Vec<DisplayRow>
+    pub selected: u64
+    pub prev_pid: i32
+    pub action_panel: ActionPanelState
+    pub arg_pill: Option<ArgPillState>
+    pub toast: Option<ToastState>
+    pub history_cursor: Option<u64>
+    pub last_now_ms: i64
+    pub list_rev: u64
+    pub calc_context: CalcContext
+    pub calc_result: Option<CalcResult>
+    pub calc_focused: bool
+    pub calc_history: Vec<CalcHistoryItem>
+    pub calc_history_selected: u64
+    pub emoji_entries: Vec<EmojiEntry>
+    pub emoji_recent: Vec<str>
+    pub emoji_results: Vec<u64>
+    pub emoji_selected: u64
+    pub emoji_category: EmojiCategory
+    pub emoji_skin_tone: SkinTone
+    pub running_bundle_ids: Vec<str>
+}
+
+pub fn Launcher.new() -> Launcher {
+    let entries = bundled_emoji_entries()
+    let init_emoji_res = search_emoji(entries.view_of(), [], "", .All)
+    Launcher {
+        open: false,
+        screen: .Root,
+        query: "",
+        scope: .All,
+        catalog: Catalog.new(),
+        engine: SearchEngine.new(),
+        personalization: Personalization.new(),
+        results: [],
+        display_rows: [],
+        selected: 0u64,
+        prev_pid: 0i32,
+        action_panel: .Closed,
+        arg_pill: .None,
+        toast: .None,
+        history_cursor: .None,
+        last_now_ms: 0i64,
+        list_rev: 1u64,
+        calc_context: CalcContext.empty(),
+        calc_result: .None,
+        calc_focused: false,
+        calc_history: [],
+        calc_history_selected: 0u64,
+        emoji_entries: entries,
+        emoji_recent: [],
+        emoji_results: init_emoji_res,
+        emoji_selected: 0u64,
+        emoji_category: .All,
+        emoji_skin_tone: .Default,
+        running_bundle_ids: [],
+    }
+}
+
+pub fn Launcher.is_compact(l: Launcher) -> bool {
+    l.screen is .Root
+        && l.query.trim().is_empty()
+        && l.arg_pill.is_none()
+        && l.action_panel is .Closed
+        && l.toast.is_none()
+        && l.scope is .All
+}
+
+priv fn clamp_selection(mut l: Launcher) {
+    let count = l.results.len()
+    if count == 0u64 {
+        l.selected = 0u64
+    } else if l.selected >= count {
+        l.selected = count - 1u64
+    }
+}
+
+priv fn refresh_calc(mut l: Launcher) {
+    if !(l.screen is .Root) || l.arg_pill.is_some() {
+        l.calc_result = .None
+        l.calc_focused = false
+        return
+    }
+    l.calc_result = evaluate_query(l.query, l.calc_context)
+    l.calc_focused = l.calc_result.is_some()
+}
+
+priv fn refresh_search(mut l: Launcher, reset_sel: bool) {
+    let out = l.engine.search_ranked(l.catalog, l.personalization, l.scope, l.query, l.last_now_ms)
+    l.results = out.hits
+    l.display_rows = out.rows
+    l.list_rev += 1u64
+    if reset_sel {
+        l.selected = 0u64
+    }
+    clamp_selection(mut l)
+    refresh_calc(mut l)
+}
+
+priv fn enter_screen(mut l: Launcher, move screen: Screen) {
+    l.action_panel = .Closed
+    l.arg_pill = .None
+    l.history_cursor = .None
+    l.query = ""
+    l.calc_result = .None
+    l.calc_focused = false
+    l.calc_history_selected = 0u64
+    l.selected = 0u64
+    l.screen = move screen
+    refresh_search(mut l, true)
+}
+
+priv fn reset_transient_state(mut l: Launcher) {
+    l.scope = .All
+    l.emoji_selected = 0u64
+    l.emoji_category = .All
+    enter_screen(mut l, .Root)
+}
+
+priv fn open_launcher(mut l: Launcher, prev_pid: i32, mut effects: Vec<Effect>) {
+    l.open = true
+    l.prev_pid = prev_pid
+    if l.display_rows.is_empty() && !l.catalog.is_empty() && l.query.is_empty() {
+        refresh_search(mut l, true)
+    }
+    effects.push(.ShowWindow)
+}
+
+priv fn cancel_confirm(mut l: Launcher) {
+    l.screen = .Root
+}
+
+priv fn enter_arg_pill(mut l: Launcher, entry_index: u64) {
+    let .Some(item) = l.catalog.get_view(entry_index) else {
+        return
+    }
+    if !(item.kind is .WebFallback) {
+        return
+    }
+    let folded_q = fold_query(l.query)
+    let is_alias = match l.personalization.alias_target(folded_q) {
+        .Some(target) => target == item.id,
+        .None => false,
+    }
+    let arg_text = if is_alias || folded_q == item.title_folded {
+        ""
+    } else {
+        l.query.trim().clone()
+    }
+    l.action_panel = .Closed
+    l.arg_pill = .Some(ArgPillState {
+        entry_index: entry_index,
+        label: item.title.to_owned(),
+        url_template: item.path.to_owned(),
+        arg_query: arg_text,
+    })
+    l.query = ""
+    refresh_search(mut l, true)
+}
+
+priv fn refresh_emoji(mut l: Launcher, reset_sel: bool) {
+    l.emoji_results = search_emoji(
+        l.emoji_entries.view_of(),
+        l.emoji_recent.view_of(),
+        l.query,
+        l.emoji_category,
+    )
+    if reset_sel {
+        l.emoji_selected = 0u64
+    } else if l.emoji_results.is_empty() {
+        l.emoji_selected = 0u64
+    } else if l.emoji_selected >= l.emoji_results.len() {
+        l.emoji_selected = l.emoji_results.len() - 1u64
+    }
+}
+
+priv fn push_emoji_recent(mut l: Launcher, glyph: str) {
+    let next: Vec<str> = [glyph.clone()]
+    for i in 0u64..l.emoji_recent.len() {
+        if next.len() >= 24u64 {
+            break
+        }
+        let r = l.emoji_recent[i]
+        if r != glyph {
+            next.push(r.clone())
+        }
+    }
+    l.emoji_recent = next
+}
+
+pub fn Launcher.selected_emoji(l: Launcher) -> Option<view EmojiEntry> {
+    let .Some(entry_idx) = l.emoji_results.get_cloned(l.emoji_selected) else {
+        return .None
+    }
+    l.emoji_entries.get_view(entry_idx)
+}
+
+pub fn Launcher.filtered_calc_history(l: Launcher) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = fold_query(l.query)
+    for i in 0u64..l.calc_history.len() {
+        if q.is_empty() {
+            out.push(i)
+        } else {
+            let item = l.calc_history[i]
+            if fold_query(item.expression).contains(q)
+                || fold_query(item.answer).contains(q)
+                || fold_query(item.category).contains(q)
+            {
+                out.push(i)
+            }
+        }
+    }
+    out
+}
+
+priv fn clamp_calc_history_selection(mut l: Launcher) {
+    let filtered = l.filtered_calc_history()
+    let count = filtered.len()
+    if count == 0u64 {
+        l.calc_history_selected = 0u64
+    } else if l.calc_history_selected >= count {
+        l.calc_history_selected = count - 1u64
+    }
+}
+
+pub fn Launcher.replace_catalog(mut l: Launcher, move items: Vec<CatalogItem>) {
+    l.catalog = Catalog.from_items(move items)
+    l.personalization.sync_catalog_defaults(l.catalog)
+    l.action_panel = .Closed
+    l.arg_pill = .None
+    if l.screen is .Confirm { .. } {
+        l.screen = .Root
+    }
+    refresh_search(mut l, false)
+}
+
+pub fn Launcher.selected_item(l: Launcher) -> Option<CatalogItem.SoA.Ref> {
+    let .Some(hit) = l.results.get_view(l.selected) else {
+        return .None
+    }
+    l.catalog.get_view(hit.entry_index)
+}
+
+pub fn Launcher.selected_display_row(l: Launcher) -> Option<u64> {
+    for i in 0u64..l.display_rows.len() {
+        if l.display_rows[i] is .Entry { hit_index, .. } && hit_index == l.selected {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn build_actions_for_item(l: Launcher, entry_index: u64) -> Vec<ActionItem> {
+    let actions: Vec<ActionItem> = []
+    let .Some(item) = l.catalog.get_view(entry_index) else {
+        return actions
+    }
+    let pinned = l.personalization.is_pinned(item.id)
+    let pin_label = if pinned { "Unpin from Favorites" } else { "Pin to Favorites" }
+    match item.kind {
+        .Application => {
+            actions.push(ActionItem { kind: .Open, label: "Open Application", shortcut: "↵", destructive: false })
+            actions.push(ActionItem { kind: .OpenNewInstance, label: "Open New Window", shortcut: "⇧↵", destructive: false })
+            if !item.path.is_empty() {
+                actions.push(ActionItem { kind: .RevealInFinder, label: "Reveal in Finder", shortcut: "⌘↵", destructive: false })
+            }
+            if l.is_app_running(item.bundle_id) {
+                actions.push(ActionItem { kind: .QuitApp, label: "Quit Application", shortcut: "", destructive: true })
+            }
+            actions.push(ActionItem { kind: .TogglePin, label: pin_label, shortcut: "", destructive: false })
+            actions.push(ActionItem { kind: .ResetEntryRanking, label: "Reset Ranking", shortcut: "", destructive: false })
+            actions.push(ActionItem { kind: .HideEntry, label: "Hide from Search", shortcut: "", destructive: true })
+        }
+        .WebFallback => {
+            actions.push(ActionItem { kind: .SearchWithArg, label: "Search with Argument", shortcut: "⇥", destructive: false })
+            actions.push(ActionItem { kind: .Open, label: "Open Search", shortcut: "↵", destructive: false })
+            actions.push(ActionItem { kind: .TogglePin, label: pin_label, shortcut: "", destructive: false })
+            actions.push(ActionItem { kind: .HideEntry, label: "Hide from Search", shortcut: "", destructive: true })
+        }
+        .BuiltinCommand | .SystemAction => {
+            actions.push(ActionItem { kind: .Open, label: "Run Command", shortcut: "↵", destructive: false })
+            if item.id == "cmd:unhide_all" {
+                actions.push(ActionItem { kind: .UnhideAll, label: "Restore Hidden Entries", shortcut: "", destructive: false })
+            } else if item.id == "cmd:reset_ranking" {
+                actions.push(ActionItem { kind: .ResetAllRanking, label: "Reset All Rankings", shortcut: "", destructive: true })
+            }
+            actions.push(ActionItem { kind: .TogglePin, label: pin_label, shortcut: "", destructive: false })
+            actions.push(ActionItem { kind: .HideEntry, label: "Hide from Search", shortcut: "", destructive: true })
+        }
+    }
+    actions
+}
+
+priv fn push_visit_effects(
+    mut l: Launcher,
+    entry_id: str,
+    raw_query: str,
+    now_ms: i64,
+    mut effects: Vec<Effect>,
+) {
+    l.last_now_ms = now_ms
+    let folded = fold_query(raw_query)
+    let (rec, term_opt) = l.personalization.record_visit(entry_id, folded, now_ms)
+    effects.push(.SaveFrecency { record: rec })
+    if term_opt is .Some(lt) {
+        effects.push(.SaveLearnedTerm { learned: lt })
+    }
+    if l.personalization.push_history(raw_query) {
+        effects.push(.PushSearchHistory {
+            query: raw_query.trim().clone(),
+            created_at_ms: now_ms,
+        })
+    }
+}
+
+priv fn close_with_restore(mut l: Launcher, restore_pid: i32, mut effects: Vec<Effect>) {
+    l.open = false
+    reset_transient_state(mut l)
+    effects.push(.HideWindow { restore_pid: restore_pid })
+    effects.push(.TrimHeap)
+}
+
+priv fn execute_unhide_all(mut l: Launcher, mut effects: Vec<Effect>) {
+    let restored = l.personalization.unhide_all()
+    let n = restored.len()
+    for pref in move restored {
+        effects.push(.SaveEntryPref { pref: pref })
+    }
+    l.action_panel = .Closed
+    refresh_search(mut l, true)
+    let msg = if n == 0u64 {
+        "NO HIDDEN ENTRIES"
+    } else {
+        "RESTORED $n HIDDEN"
+    }
+    l.toast = .Some(ToastState { message: msg, kind: .Info, undo: .None })
+}
+
+priv fn push_calc_history_front(mut l: Launcher, move item: CalcHistoryItem) {
+    if l.calc_history.len() > 0u64 {
+        let head = l.calc_history[0u64]
+        if head.expression == item.expression && head.answer == item.answer {
+            return
+        }
+    }
+    try {
+        l.calc_history.insert(0u64, move item)?
+    } catch {
+        std.NotFound { .. } => return,
+    }
+    if l.calc_history.len() > MAX_CALC_HISTORY {
+        l.calc_history.truncate(MAX_CALC_HISTORY)
+    }
+}
+
+priv fn copy_calc_result(mut l: Launcher, now_ms: i64, mut effects: Vec<Effect>) {
+    let .Some(res) = l.calc_result else {
+        return
+    }
+    let copy_text = res.copy_value.clone()
+    let answer = res.answer.clone()
+    let item = CalcHistoryItem {
+        expression: res.expression.clone(),
+        answer: res.answer.clone(),
+        category: calc_category_label(res.category),
+        created_at_ms: now_ms,
+    }
+    push_calc_history_front(mut l, item.clone())
+    effects.push(.CopyToClipboard { text: copy_text })
+    effects.push(.PushCalcHistory { item: move item })
+    effects.push(.Haptic)
+    l.toast = .Some(ToastState {
+        message: "COPIED: $answer",
+        kind: .Info,
+        undo: .None,
+    })
+}
+
+priv fn activate_entry(
+    mut l: Launcher,
+    entry_index: u64,
+    new_instance: bool,
+    now_ms: i64,
+    mut effects: Vec<Effect>,
+) {
+    let .Some(item) = l.catalog.get_view(entry_index) else {
+        return
+    }
+    let id_str = item.id.to_owned()
+    let title = item.title.to_owned()
+    let path = item.path.to_owned()
+    let bundle_id = item.bundle_id.to_owned()
+    let kind = item.kind
+
+    match kind {
+        .Application => {
+            push_visit_effects(mut l, id_str, l.query, now_ms, mut effects)
+            effects.push(.LaunchApp {
+                path: path,
+                bundle_id: bundle_id,
+                new_instance: new_instance,
+            })
+            effects.push(.Haptic)
+            close_with_restore(mut l, 0i32, mut effects)
+        }
+        .SystemAction => {
+            let .Some(action) = system_action_for_id(id_str) else {
+                return
+            }
+            l.action_panel = .Closed
+            match action {
+                .EmptyTrash => {
+                    enter_screen(mut l, .Confirm {
+                        prompt: "Permanently empty Trash?",
+                        pending: .SystemAction { action: action, title: title },
+                    })
+                }
+                _ => {
+                    push_visit_effects(mut l, id_str, l.query, now_ms, mut effects)
+                    effects.push(.RunSystemAction { action: action })
+                    effects.push(.Haptic)
+                    close_with_restore(mut l, 0i32, mut effects)
+                }
+            }
+        }
+        .WebFallback => {
+            let trimmed = l.query.trim()
+            if trimmed.is_empty() {
+                l.action_panel = .Closed
+                l.arg_pill = .Some(ArgPillState {
+                    entry_index: entry_index,
+                    label: title,
+                    url_template: path,
+                    arg_query: "",
+                })
+                l.query = ""
+                refresh_search(mut l, true)
+                return
+            }
+            let url = format_search_url(path, trimmed)
+            push_visit_effects(mut l, id_str, trimmed, now_ms, mut effects)
+            effects.push(.OpenUrl { url: url })
+            effects.push(.Haptic)
+            close_with_restore(mut l, 0i32, mut effects)
+        }
+        .BuiltinCommand => {
+            l.action_panel = .Closed
+            if id_str == "cmd:unhide_all" {
+                execute_unhide_all(mut l, mut effects)
+            } else if id_str == "cmd:reset_ranking" {
+                enter_screen(mut l, .Confirm {
+                    prompt: "Reset all frecency and learned rankings?",
+                    pending: .ResetAllRanking,
+                })
+            } else if id_str == "cmd:calc_history" {
+                push_visit_effects(mut l, id_str, l.query, now_ms, mut effects)
+                enter_screen(mut l, .CalculatorHistory)
+            } else if id_str == "cmd:refresh_rates" {
+                effects.push(.RefreshCurrencyRates)
+                l.toast = .Some(ToastState {
+                    message: "REFRESHING RATES...",
+                    kind: .Info,
+                    undo: .None,
+                })
+            } else if id_str == "cmd:emoji_picker" {
+                push_visit_effects(mut l, id_str, l.query, now_ms, mut effects)
+                l.emoji_category = .All
+                l.emoji_selected = 0u64
+                enter_screen(mut l, .EmojiPicker)
+                refresh_emoji(mut l, true)
+            }
+        }
+    }
+}
+
+priv fn execute_action_panel(mut l: Launcher, now_ms: i64, mut effects: Vec<Effect>) {
+    let entry_index = match l.action_panel {
+        .Open { entry_index, .. } => entry_index,
+        .Closed => return,
+    }
+    let selected_kind: Option<ActionKind> = match l.action_panel {
+        .Open { selected, actions, .. } => {
+            match actions.get_view(selected) {
+                .Some(act) => .Some(act.kind),
+                .None => .None,
+            }
+        }
+        .Closed => .None,
+    }
+    let .Some(act_kind) = selected_kind else {
+        return
+    }
+    let .Some(item) = l.catalog.get_view(entry_index) else {
+        l.action_panel = .Closed
+        return
+    }
+    let id_str = item.id.to_owned()
+    let title = item.title.to_owned()
+
+    match act_kind {
+        .Open => {
+            l.action_panel = .Closed
+            activate_entry(mut l, entry_index, false, now_ms, mut effects)
+        }
+        .OpenNewInstance => {
+            l.action_panel = .Closed
+            activate_entry(mut l, entry_index, true, now_ms, mut effects)
+        }
+        .RevealInFinder => {
+            let path = match l.catalog.get_view(entry_index) {
+                .Some(it) => it.path.to_owned(),
+                .None => "",
+            }
+            l.action_panel = .Closed
+            if !path.is_empty() {
+                effects.push(.RevealInFinder { path: path })
+                effects.push(.Haptic)
+                close_with_restore(mut l, 0i32, mut effects)
+            }
+        }
+        .QuitApp => {
+            let (path, bundle_id) = match l.catalog.get_view(entry_index) {
+                .Some(it) => (it.path.to_owned(), it.bundle_id.to_owned()),
+                .None => ("", ""),
+            }
+            l.action_panel = .Closed
+            if !path.is_empty() || !bundle_id.is_empty() {
+                effects.push(.QuitApp { path: path, bundle_id: bundle_id, title: title.clone() })
+                effects.push(.Haptic)
+                l.toast = .Some(ToastState { message: "Quit: $title", kind: .Info, undo: .None })
+            }
+        }
+        .SearchWithArg => {
+            enter_arg_pill(mut l, entry_index)
+        }
+        .TogglePin => {
+            let next_pinned = !l.personalization.is_pinned(id_str)
+            let pref = l.personalization.set_pinned(id_str, next_pinned)
+            effects.push(.SaveEntryPref { pref: pref })
+            l.action_panel = .Closed
+            refresh_search(mut l, false)
+            let msg = if next_pinned { "PINNED: $title" } else { "UNPINNED: $title" }
+            l.toast = .Some(ToastState { message: msg, kind: .Info, undo: .None })
+        }
+        .HideEntry => {
+            let pref = l.personalization.set_hidden(id_str.clone(), true)
+            effects.push(.SaveEntryPref { pref: pref })
+            l.action_panel = .Closed
+            refresh_search(mut l, false)
+            l.toast = .Some(ToastState {
+                message: "HIDDEN: $title",
+                kind: .Info,
+                undo: .Some(.UnhideEntry { entry_id: id_str, title: title.clone() }),
+            })
+        }
+        .ResetEntryRanking => {
+            l.personalization.reset_entry_frecency(id_str)
+            effects.push(.DeleteFrecency { entry_id: id_str.clone() })
+            effects.push(.DeleteLearnedTermsFor { entry_id: id_str })
+            l.action_panel = .Closed
+            refresh_search(mut l, false)
+            l.toast = .Some(ToastState { message: "RESET RANKING: $title", kind: .Info, undo: .None })
+        }
+        .ResetAllRanking => {
+            enter_screen(mut l, .Confirm {
+                prompt: "Reset all frecency and learned rankings?",
+                pending: .ResetAllRanking,
+            })
+        }
+        .UnhideAll => {
+            execute_unhide_all(mut l, mut effects)
+        }
+    }
+}
+
+priv fn accept_confirm(mut l: Launcher, mut effects: Vec<Effect>) {
+    let cur = std.mem.replace(mut l.screen, .Root)
+    let .Confirm { pending, .. } = cur else {
+        return
+    }
+    match move pending {
+        .ResetAllRanking => {
+            l.personalization.clear_all_frecency()
+            effects.push(.ClearAllFrecency)
+            refresh_search(mut l, true)
+            l.toast = .Some(ToastState {
+                message: "ALL RANKINGS RESET",
+                kind: .Info,
+                undo: .None,
+            })
+        }
+        .SystemAction { action, title } => {
+            effects.push(.RunSystemAction { action: action })
+            effects.push(.Haptic)
+            l.toast = .Some(ToastState {
+                message: "EXECUTED: $title",
+                kind: .Info,
+                undo: .None,
+            })
+        }
+    }
+}
+
+priv fn paste_or_copy_selected_emoji(
+    mut l: Launcher,
+    paste: bool,
+    now_ms: i64,
+    mut effects: Vec<Effect>,
+) {
+    let .Some(entry_idx) = l.emoji_results.get_cloned(l.emoji_selected) else {
+        return
+    }
+    let .Some(entry) = l.emoji_entries.get_view(entry_idx) else {
+        return
+    }
+    let base_glyph = entry.glyph.clone()
+    let rendered = apply_skin_tone(base_glyph, entry.supports_skin_tone, l.emoji_skin_tone)
+    push_emoji_recent(mut l, base_glyph)
+    effects.push(.RecordEmojiUse { glyph: base_glyph, now_ms: now_ms })
+    if paste {
+        let restore = l.prev_pid
+        effects.push(.PasteEmoji { glyph: rendered })
+        effects.push(.Haptic)
+        close_with_restore(mut l, restore, mut effects)
+    } else {
+        effects.push(.CopyEmoji { glyph: rendered.clone() })
+        effects.push(.Haptic)
+        l.toast = .Some(ToastState {
+            message: "COPIED: $rendered",
+            kind: .Info,
+            undo: .None,
+        })
+    }
+}
+
+pub fn Launcher.load_personalization(mut l: Launcher, move snapshot: PersonalizationSnapshot, now_ms: i64) {
+    l.last_now_ms = now_ms
+    l.calc_history = snapshot.calc_history
+    l.calc_history_selected = 0u64
+    let base_snap = PersonalizationSnapshot {
+        frecency: snapshot.frecency,
+        learned: snapshot.learned,
+        prefs: snapshot.prefs,
+        history: snapshot.history,
+        calc_history: [],
+    }
+    l.personalization.load_snapshot(move base_snap, now_ms)
+    refresh_search(mut l, true)
+}
+
+pub fn Launcher.update_calc_context(mut l: Launcher, move context: CalcContext) {
+    l.calc_context = move context
+    refresh_calc(mut l)
+}
+
+pub fn Launcher.set_now_unix_secs(mut l: Launcher, now_unix_secs: i64) {
+    l.calc_context.now_unix_secs = now_unix_secs
+    l.last_now_ms = now_unix_secs * 1000i64
+    if l.screen is .Root {
+        refresh_calc(mut l)
+    }
+}
+
+pub fn Launcher.add_tz_rules(mut l: Launcher, move rules: Vec<TzRule>) {
+    for r in move rules {
+        let exists = for i in 0u64..l.calc_context.zones.len() {
+            if l.calc_context.zones[i].iana == r.iana {
+                l.calc_context.zones[i].offset_secs = r.offset_secs
+                l.calc_context.zones[i].abbrev = r.abbrev.clone()
+                break true
+            }
+        } else {
+            false
+        }
+        if !exists {
+            l.calc_context.zones.push(move r)
+        }
+    }
+    refresh_calc(mut l)
+}
+
+pub fn Launcher.update_currency_rates(mut l: Launcher, move table: CurrencyTable) {
+    let date_label = table.rates_date.clone()
+    l.calc_context.currency = move table
+    refresh_calc(mut l)
+    l.toast = .Some(ToastState {
+        message: "RATES UPDATED: ECB $date_label",
+        kind: .Info,
+        undo: .None,
+    })
+}
+
+pub fn Launcher.load_emoji_prefs(mut l: Launcher, move recents: Vec<str>, skin_tone_code: u8) {
+    l.emoji_recent = move recents
+    l.emoji_skin_tone = SkinTone.from_code(skin_tone_code)
+    if l.screen is .EmojiPicker {
+        refresh_emoji(mut l, false)
+    }
+}
+
+pub fn Launcher.set_running_apps(mut l: Launcher, move bundle_ids: Vec<str>) {
+    l.running_bundle_ids = move bundle_ids
+}
+
+pub fn Launcher.is_app_running(l: Launcher, bundle_id: str) -> bool {
+    if bundle_id.is_empty() {
+        return false
+    }
+    for i in 0u64..l.running_bundle_ids.len() {
+        if l.running_bundle_ids[i] == bundle_id {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Launcher.step(mut l: Launcher, move input: Input, now_ms: i64) -> Vec<Effect> {
+    let effects: Vec<Effect> = []
+    match move input {
+        .Open { prev_pid } => {
+            if !l.open {
+                open_launcher(mut l, prev_pid, mut effects)
+            }
+        }
+        .Toggle { prev_pid } => {
+            if l.open {
+                let restore = l.prev_pid
+                close_with_restore(mut l, restore, mut effects)
+            } else {
+                open_launcher(mut l, prev_pid, mut effects)
+            }
+        }
+        .Close | .Blur => {
+            if l.open {
+                let restore = l.prev_pid
+                close_with_restore(mut l, restore, mut effects)
+            }
+        }
+        .QueryChanged { query } => {
+            match l.screen {
+                .Confirm { .. } => {
+                    return effects
+                }
+                .CalculatorHistory => {
+                    l.query = query
+                    l.history_cursor = .None
+                    l.action_panel = .Closed
+                    l.calc_history_selected = 0u64
+                    clamp_calc_history_selection(mut l)
+                }
+                .EmojiPicker => {
+                    l.query = query
+                    l.history_cursor = .None
+                    l.action_panel = .Closed
+                    l.emoji_selected = 0u64
+                    refresh_emoji(mut l, true)
+                }
+                .Root => {
+                    l.query = query
+                    l.history_cursor = .None
+                    l.action_panel = .Closed
+                    refresh_search(mut l, true)
+                }
+            }
+        }
+        .SelectNext => {
+            if l.screen is .Confirm { .. } {
+                return effects
+            }
+            if l.screen is .EmojiPicker {
+                let count = l.emoji_results.len()
+                if count > 0u64 && l.emoji_selected + 1u64 < count {
+                    l.emoji_selected += 1u64
+                }
+                return effects
+            }
+            if l.screen is .CalculatorHistory {
+                let count = l.filtered_calc_history().len()
+                if count > 0u64 && l.calc_history_selected + 1u64 < count {
+                    l.calc_history_selected += 1u64
+                }
+                return effects
+            }
+            if l.action_panel is .Open { .. } {
+                let prev = std.mem.replace(mut l.action_panel, .Closed)
+                if prev is .Open { entry_index, selected, actions } {
+                    let count = actions.len()
+                    let next_sel = if count > 0u64 && selected + 1u64 < count {
+                        selected + 1u64
+                    } else {
+                        selected
+                    }
+                    l.action_panel = .Open { entry_index: entry_index, selected: next_sel, actions: move actions }
+                }
+            } else if l.calc_focused && l.calc_result.is_some() {
+                if !l.results.is_empty() {
+                    l.calc_focused = false
+                    l.selected = 0u64
+                }
+            } else {
+                l.history_cursor = .None
+                let count = l.results.len()
+                if count > 0u64 && l.selected + 1u64 < count {
+                    l.selected += 1u64
+                }
+            }
+        }
+        .SelectPrev => {
+            if l.screen is .Confirm { .. } {
+                return effects
+            }
+            if l.screen is .EmojiPicker {
+                if l.emoji_selected > 0u64 {
+                    l.emoji_selected -= 1u64
+                }
+                return effects
+            }
+            if l.screen is .CalculatorHistory {
+                if l.calc_history_selected > 0u64 {
+                    l.calc_history_selected -= 1u64
+                }
+                return effects
+            }
+            if l.action_panel is .Open { .. } {
+                let prev = std.mem.replace(mut l.action_panel, .Closed)
+                if prev is .Open { entry_index, selected, actions } {
+                    let next_sel = if selected > 0u64 { selected - 1u64 } else { 0u64 }
+                    l.action_panel = .Open { entry_index: entry_index, selected: next_sel, actions: move actions }
+                }
+            } else if l.selected == 0u64 && l.calc_result.is_some() {
+                l.calc_focused = true
+            } else {
+                l.history_cursor = .None
+                if l.selected > 0u64 {
+                    l.selected -= 1u64
+                }
+            }
+        }
+        .ToggleActionPanel => {
+            if !(l.screen is .Root) || l.arg_pill.is_some() {
+                return effects
+            }
+            match l.action_panel {
+                .Open { .. } => {
+                    l.action_panel = .Closed
+                }
+                .Closed => {
+                    if l.results.get_view(l.selected) is .Some(hit) {
+                        let actions = build_actions_for_item(l, hit.entry_index)
+                        if !actions.is_empty() {
+                            l.action_panel = .Open {
+                                entry_index: hit.entry_index,
+                                selected: 0u64,
+                                actions: actions,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .ExecuteSelectedAction => {
+            execute_action_panel(mut l, now_ms, mut effects)
+        }
+        .ExecuteAction { index } => {
+            let prev = std.mem.replace(mut l.action_panel, .Closed)
+            match move prev {
+                .Closed => {}
+                .Open { entry_index, selected, actions } => {
+                    let ok = index < actions.len()
+                    let next_sel = if ok { index } else { selected }
+                    l.action_panel = .Open { entry_index: entry_index, selected: next_sel, actions: move actions }
+                    if ok {
+                        execute_action_panel(mut l, now_ms, mut effects)
+                    }
+                }
+            }
+        }
+        .CycleScope => {
+            if !(l.screen is .Root) || l.arg_pill.is_some() {
+                return effects
+            }
+            l.action_panel = .Closed
+            l.scope = match l.scope {
+                .All => .Applications,
+                .Applications => .Commands,
+                .Commands => .All,
+            }
+            refresh_search(mut l, true)
+        }
+        .HistoryPrev => {
+            if !(l.screen is .Root) || l.action_panel is .Open { .. } || l.arg_pill.is_some() {
+                return effects
+            }
+            let hlen = l.personalization.history_len()
+            if hlen == 0u64 {
+                return effects
+            }
+            if !l.query.is_empty() && l.history_cursor.is_none() {
+                return effects
+            }
+            let next_idx = match l.history_cursor {
+                .None => hlen - 1u64,
+                .Some(cur) => if cur > 0u64 { cur - 1u64 } else { 0u64 },
+            }
+            if l.personalization.history_get(next_idx) is .Some(q) {
+                l.history_cursor = .Some(next_idx)
+                l.query = q.to_owned()
+                refresh_search(mut l, true)
+            }
+        }
+        .HistoryNext => {
+            if !(l.screen is .Root) || l.action_panel is .Open { .. } || l.arg_pill.is_some() {
+                return effects
+            }
+            let .Some(cur) = l.history_cursor else {
+                return effects
+            }
+            let hlen = l.personalization.history_len()
+            if cur + 1u64 < hlen {
+                if l.personalization.history_get(cur + 1u64) is .Some(q) {
+                    l.history_cursor = .Some(cur + 1u64)
+                    l.query = q.to_owned()
+                    refresh_search(mut l, true)
+                }
+            } else {
+                l.history_cursor = .None
+                l.query = ""
+                refresh_search(mut l, true)
+            }
+        }
+        .EnterArgPill => {
+            if !(l.screen is .Root) || l.action_panel is .Open { .. } || l.arg_pill.is_some() {
+                return effects
+            }
+            if l.results.get_view(l.selected) is .Some(hit) {
+                enter_arg_pill(mut l, hit.entry_index)
+            }
+        }
+        .ArgQueryChanged { query } => {
+            if std.mem.take(mut l.arg_pill) is .Some(pill) {
+                pill.arg_query = query
+                l.arg_pill = .Some(move pill)
+            }
+        }
+        .QuickPick { slot } => {
+            if !(l.screen is .Root) || l.action_panel is .Open { .. } || l.arg_pill.is_some() {
+                return effects
+            }
+            if slot < 1u8 || slot > 9u8 {
+                return effects
+            }
+            let target_hit: Option<u64> = for i in 0u64..l.display_rows.len() {
+                if l.display_rows[i] is .Entry { hit_index, slot: row_slot, .. } && row_slot == slot {
+                    break .Some(hit_index)
+                }
+            } else {
+                .None
+            }
+            if target_hit is .Some(hi) && hi < l.results.len() {
+                l.selected = hi
+                l.calc_focused = false
+                if l.results.get_view(hi) is .Some(hit) {
+                    activate_entry(mut l, hit.entry_index, false, now_ms, mut effects)
+                }
+            }
+        }
+        .ActivateRow { hit_index } => {
+            if l.screen is .Root && hit_index < l.results.len() {
+                l.calc_focused = false
+                l.selected = hit_index
+                if l.results.get_view(hit_index) is .Some(hit) {
+                    activate_entry(mut l, hit.entry_index, false, now_ms, mut effects)
+                }
+            }
+        }
+        .ActivateCalcCard => {
+            if l.screen is .Root && l.calc_result.is_some() {
+                l.calc_focused = true
+                copy_calc_result(mut l, now_ms, mut effects)
+            }
+        }
+        .ActivateCalcHistoryRow { index } => {
+            if l.screen is .CalculatorHistory {
+                let filtered = l.filtered_calc_history()
+                if index < filtered.len() {
+                    l.calc_history_selected = index
+                    let item = l.calc_history[filtered[index]]
+                    let answer = item.answer.clone()
+                    effects.push(.CopyToClipboard { text: answer.clone() })
+                    effects.push(.Haptic)
+                    l.toast = .Some(ToastState {
+                        message: "COPIED: $answer",
+                        kind: .Info,
+                        undo: .None,
+                    })
+                }
+            }
+        }
+        .Activate { new_instance } => {
+            if l.screen is .Confirm { .. } {
+                accept_confirm(mut l, mut effects)
+                return effects
+            }
+            if l.screen is .CalculatorHistory {
+                let filtered = l.filtered_calc_history()
+                if filtered.get_view(l.calc_history_selected) is .Some(hist_idx) {
+                    let item = l.calc_history[hist_idx]
+                    let answer = item.answer.clone()
+                    effects.push(.CopyToClipboard { text: answer.clone() })
+                    effects.push(.Haptic)
+                    l.toast = .Some(ToastState {
+                        message: "COPIED: $answer",
+                        kind: .Info,
+                        undo: .None,
+                    })
+                }
+                return effects
+            }
+            if l.screen is .EmojiPicker {
+                paste_or_copy_selected_emoji(mut l, true, now_ms, mut effects)
+                return effects
+            }
+            if l.action_panel is .Open { .. } {
+                execute_action_panel(mut l, now_ms, mut effects)
+                return effects
+            }
+            if l.arg_pill is .Some(pill) {
+                let trimmed = pill.arg_query.trim()
+                let url = format_search_url(pill.url_template, trimmed)
+                if l.catalog.get_view(pill.entry_index) is .Some(item) {
+                    let id_str = item.id.to_owned()
+                    push_visit_effects(mut l, id_str, trimmed, now_ms, mut effects)
+                }
+                effects.push(.OpenUrl { url: url })
+                effects.push(.Haptic)
+                close_with_restore(mut l, 0i32, mut effects)
+                return effects
+            }
+            if l.calc_focused && l.calc_result.is_some() {
+                copy_calc_result(mut l, now_ms, mut effects)
+                return effects
+            }
+            if l.results.get_view(l.selected) is .Some(hit) {
+                activate_entry(mut l, hit.entry_index, new_instance, now_ms, mut effects)
+            }
+        }
+        .ConfirmAccept => {
+            if l.screen is .Confirm { .. } {
+                accept_confirm(mut l, mut effects)
+            }
+        }
+        .ConfirmCancel => {
+            cancel_confirm(mut l)
+        }
+        .UndoToast => {
+            let cur_toast = std.mem.take(mut l.toast)
+            if cur_toast is .Some(ts) {
+                if ts.undo is .Some(.UnhideEntry { entry_id, title }) {
+                    let pref = l.personalization.set_hidden(entry_id, false)
+                    effects.push(.SaveEntryPref { pref: pref })
+                    refresh_search(mut l, false)
+                    l.toast = .Some(ToastState {
+                        message: "RESTORED: $title",
+                        kind: .Info,
+                        undo: .None,
+                    })
+                }
+            }
+        }
+        .OpenCalcHistory => {
+            enter_screen(mut l, .CalculatorHistory)
+        }
+        .OpenEmojiPicker => {
+            l.emoji_category = .All
+            l.emoji_selected = 0u64
+            enter_screen(mut l, .EmojiPicker)
+            refresh_emoji(mut l, true)
+        }
+        .EmojiCycleCategory => {
+            if !(l.screen is .EmojiPicker) {
+                return effects
+            }
+            l.emoji_category = l.emoji_category.next()
+            refresh_emoji(mut l, true)
+        }
+        .EmojiCycleSkinTone => {
+            if !(l.screen is .EmojiPicker) {
+                return effects
+            }
+            l.emoji_skin_tone = l.emoji_skin_tone.next()
+            effects.push(.SaveEmojiSkinTone { code: l.emoji_skin_tone.code() })
+        }
+        .EmojiSelect { index } => {
+            if l.screen is .EmojiPicker && index < l.emoji_results.len() {
+                l.emoji_selected = index
+            }
+        }
+        .EmojiMoveRow { delta } => {
+            if !(l.screen is .EmojiPicker) || l.emoji_results.is_empty() {
+                return effects
+            }
+            let cur = l.emoji_selected.to_i64()
+            let max_i = (l.emoji_results.len() - 1u64).to_i64()
+            let next_i = cur + delta * EMOJI_GRID_COLS.to_i64()
+            let clamped = std.num.clamp(next_i, 0i64, max_i)
+            l.emoji_selected = clamped.to_u64()
+        }
+        .EmojiPasteSelected => {
+            if l.screen is .EmojiPicker {
+                paste_or_copy_selected_emoji(mut l, true, now_ms, mut effects)
+            }
+        }
+        .EmojiCopySelected => {
+            if l.screen is .EmojiPicker {
+                paste_or_copy_selected_emoji(mut l, false, now_ms, mut effects)
+            }
+        }
+        .ScrollList { .. } => {}
+        .PanelDrag { .. } => {}
+        .Back => {
+            if l.screen is .Confirm { .. } {
+                cancel_confirm(mut l)
+                return effects
+            }
+            if l.action_panel is .Open { .. } {
+                l.action_panel = .Closed
+                return effects
+            }
+            if l.arg_pill.is_some() {
+                l.arg_pill = .None
+                return effects
+            }
+            match l.screen {
+                .Root => {
+                    if l.open {
+                        let restore = l.prev_pid
+                        close_with_restore(mut l, restore, mut effects)
+                    }
+                }
+                .EmojiPicker | .CalculatorHistory | .Confirm { .. } => {
+                    l.emoji_selected = 0u64
+                    l.emoji_category = .All
+                    enter_screen(mut l, .Root)
+                }
+            }
+        }
+    }
+    effects
+}
+
+pub fn Launcher.check_invariants(l: Launcher) -> Result<(), InvariantViolation> {
+    let count = l.results.len()
+    let cat_len = l.catalog.len()
+
+    if l.calc_focused && l.calc_result.is_none() {
+        return .Err(.CalcFocusWithoutResult)
+    }
+
+    let hist_len = l.filtered_calc_history().len()
+    if hist_len == 0u64 {
+        if l.calc_history_selected != 0u64 {
+            return .Err(.CalcHistorySelectionOutOfBounds { selected: l.calc_history_selected, count: 0u64 })
+        }
+    } else if l.calc_history_selected >= hist_len {
+        return .Err(.CalcHistorySelectionOutOfBounds { selected: l.calc_history_selected, count: hist_len })
+    }
+
+    let emoji_len = l.emoji_results.len()
+    if emoji_len == 0u64 {
+        if l.emoji_selected != 0u64 {
+            return .Err(.EmojiSelectionOutOfBounds { selected: l.emoji_selected, count: 0u64 })
+        }
+    } else if l.emoji_selected >= emoji_len {
+        return .Err(.EmojiSelectionOutOfBounds { selected: l.emoji_selected, count: emoji_len })
+    }
+
+    for i in 0u64..count {
+        if l.results.get_view(i) is .Some(hit) {
+            if hit.entry_index >= cat_len {
+                return .Err(.HitIndexOutOfBounds { index: hit.entry_index, catalog_len: cat_len })
+            }
+        }
+    }
+
+    for i in 0u64..l.display_rows.len() {
+        if l.display_rows[i] is .Entry { hit_index, .. } {
+            if hit_index >= count {
+                return .Err(.DisplayHitOutOfBounds { row: i, hit_index: hit_index, results_len: count })
+            }
+        }
+    }
+
+    match l.action_panel {
+        .Closed => {}
+        .Open { entry_index, selected, actions } => {
+            if entry_index >= cat_len {
+                return .Err(.ActionPanelInvalidTarget { entry_index: entry_index, catalog_len: cat_len })
+            }
+            if actions.is_empty() || selected >= actions.len() {
+                return .Err(.ActionPanelSelectionOutOfBounds { selected: selected, count: actions.len() })
+            }
+        }
+    }
+
+    if l.arg_pill is .Some(pill) {
+        if pill.entry_index >= cat_len {
+            return .Err(.ArgPillInvalidTarget { entry_index: pill.entry_index, catalog_len: cat_len })
+        }
+    }
+
+    if count == 0u64 {
+        if l.selected != 0u64 {
+            return .Err(.EmptyListSelectionNonZero { selected: l.selected })
+        }
+        return .Ok(())
+    }
+    if l.selected >= count {
+        return .Err(.SelectionOutOfBounds { selected: l.selected, count: count })
+    }
+    .Ok(())
+}

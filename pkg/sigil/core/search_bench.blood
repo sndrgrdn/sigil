@@ -1,0 +1,63 @@
+namespace sigil.core
+
+priv fn bench_catalog_200() -> Catalog {
+    let items: Vec<CatalogItem> = Vec.with_capacity(200u64)
+    items.push(CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"))
+    items.push(CatalogItem.application("Terminal", "/System/Applications/Utilities/Terminal.app", "com.apple.Terminal"))
+    items.push(CatalogItem.application("Activity Monitor", "/System/Applications/Utilities/Activity Monitor.app", "com.apple.ActivityMonitor"))
+    let builtins = builtin_items()
+    for b in move builtins {
+        items.push(move b)
+    }
+    let i = 0u64
+    while items.len() < 200u64 {
+        items.push(CatalogItem.application(
+            "Workspace Utility $i",
+            "/Applications/Utility$i.app",
+            "dev.sigil.utility$i",
+        ))
+        i += 1u64
+    }
+    Catalog.from_items(move items)
+}
+
+pub fn bench_root_search_200(mut b: std.perf.Bencher) -> u64 {
+    let catalog = bench_catalog_200()
+    let engine = SearchEngine.new()
+    let pers = Personalization.new()
+    pers.sync_catalog_defaults(catalog)
+    let _ = pers.record_visit("app:com.apple.Safari", "saf", 1_798_200_000_000i64)
+    let acc: u64 = 0u64
+    while b.step() {
+        let out1 = engine.search_ranked(catalog, pers, .All, "saf", 1_798_200_000_000i64)
+        let out2 = engine.search_ranked(catalog, pers, .All, "calc", 1_798_200_000_000i64)
+        acc = acc.wrapping_add(out1.hits.len()).wrapping_add(out2.hits.len())
+    }
+    acc
+}
+
+pub fn bench_calc_eval(mut b: std.perf.Bencher) -> u64 {
+    let ctx = CalcContext.empty()
+    let acc: u64 = 0u64
+    while b.step() {
+        if evaluate_query("0.1 + 0.2 * 15", ctx) is .Some(r1) {
+            acc = acc.wrapping_add(r1.answer.len())
+        }
+        if evaluate_query("100 km in mi", ctx) is .Some(r2) {
+            acc = acc.wrapping_add(r2.answer.len())
+        }
+        if evaluate_query("100 usd in eur", ctx) is .Some(r3) {
+            acc = acc.wrapping_add(r3.answer.len())
+        }
+    }
+    acc
+}
+
+pub fn bench_transliterate_ascii(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0u64
+    while b.step() {
+        let s = transliterate("Activity Monitor Utilities")
+        acc = acc.wrapping_add(s.len())
+    }
+    acc
+}

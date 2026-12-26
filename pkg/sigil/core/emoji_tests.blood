@@ -1,0 +1,84 @@
+namespace sigil.core
+
+test "bundled emoji entries cover all categories, symbols, lowercase ASCII metadata, and skin tones" {
+    let entries = bundled_emoji_entries()
+    assert entries.len() >= 100u64
+
+    for i in 0u64..entries.len() {
+        let nb: [u8] = entries[i].name
+        for b in nb {
+            assert b < 128u8 && !(b >= 65u8 && b <= 90u8)
+        }
+        let kb: [u8] = entries[i].keywords
+        for b in kb {
+            assert b < 128u8 && !(b >= 65u8 && b <= 90u8)
+        }
+    }
+
+    assert apply_skin_tone("👍", true, .Default) == "👍"
+    assert apply_skin_tone("👍", true, .Light) == "👍🏻"
+    assert apply_skin_tone("👍", true, .Dark) == "👍🏿"
+    assert apply_skin_tone("✌️", true, .Medium) == "✌🏽"
+    assert apply_skin_tone("⌘", false, .Dark) == "⌘"
+    assert SkinTone.from_code(SkinTone.MediumDark.code()) is .MediumDark
+}
+
+test "search_emoji prioritizes recents when empty and filters symbols and keywords" {
+    let entries = bundled_emoji_entries()
+    let recents: Vec<str> = ["🚀", "⌘"]
+    let all_idx = search_emoji(entries.view_of(), recents.view_of(), "", .All)
+    assert all_idx.len() == entries.len()
+    assert entries[all_idx[0u64]].glyph == "🚀"
+    assert entries[all_idx[1u64]].glyph == "⌘"
+
+    let recent_only = search_emoji(entries.view_of(), recents.view_of(), "", .Recent)
+    assert recent_only.len() == 2u64
+
+    let arrow_hits = search_emoji(entries.view_of(), [], "arrow", .Symbols)
+    assert arrow_hits.len() >= 4u64
+    for idx in arrow_hits {
+        assert entries[idx].is_symbol
+    }
+}
+
+test "Launcher emoji FSM supports category cycle, skin tone, row nav, paste, and invariants" {
+    let l = Launcher.new()
+    l.replace_catalog(builtin_items())
+    let _ = l.step(.Open { prev_pid: 77i32 }, 0i64)
+    let _ = l.step(.OpenEmojiPicker, 0i64)
+    assert l.screen is .EmojiPicker
+    assert l.check_invariants().is_ok()
+
+    let fx_tone = l.step(.EmojiCycleSkinTone, 0i64)
+    assert l.emoji_skin_tone is .Light
+    assert fx_tone.len() == 1u64
+    assert fx_tone[0u64] is .SaveEmojiSkinTone { code: 1u8 }
+
+    let _ = l.step(.EmojiMoveRow { delta: 1i64 }, 0i64)
+    assert l.emoji_selected == EMOJI_GRID_COLS
+    assert l.check_invariants().is_ok()
+
+    let _ = l.step(.EmojiCycleCategory, 0i64)
+    assert l.emoji_category is .Recent
+    assert l.emoji_results.is_empty()
+    assert l.emoji_selected == 0u64
+    assert l.check_invariants().is_ok()
+
+    let _ = l.step(.QueryChanged { query: "rocket" }, 0i64)
+    let _ = l.step(.EmojiCycleCategory, 0i64)
+    let _ = l.step(.EmojiCycleCategory, 0i64)
+    let _ = l.step(.EmojiCycleCategory, 0i64)
+    assert l.emoji_category is .Objects
+    assert !l.emoji_results.is_empty()
+
+    let fx_paste = l.step(.EmojiPasteSelected, 5_000i64)
+    assert !l.open
+    assert l.emoji_recent.len() == 1u64
+    let saw_paste = for i in 0u64..fx_paste.len() {
+        if fx_paste[i] is .PasteEmoji { .. } { break true }
+    } else {
+        false
+    }
+    assert saw_paste
+    assert l.check_invariants().is_ok()
+}

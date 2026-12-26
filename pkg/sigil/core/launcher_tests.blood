@@ -1,0 +1,601 @@
+namespace sigil.core
+
+priv fn sample_items() -> Vec<CatalogItem> {
+    [
+        CatalogItem.application("Finder", "/System/Library/CoreServices/Finder.app", "com.apple.finder"),
+        CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+        CatalogItem.application("Terminal", "/System/Applications/Utilities/Terminal.app", "com.apple.Terminal"),
+        CatalogItem.builtin_command("cmd:unhide_all", "Unhide All Commands", "Restore hidden entries"),
+        CatalogItem.web_fallback(WebFallbackSpec {
+            id: "web:google",
+            title: "Search Google",
+            subtitle: "Web Fallback",
+            url_template: "https://www.google.com/search?q={query}",
+            alias: "g",
+        }),
+    ]
+}
+
+@budget(max_heap_allocs: 0)
+priv fn move_selection_zero_alloc(mut launcher: Launcher) -> u64 {
+    let _ = launcher.step(.SelectNext, 0i64)
+    let _ = launcher.step(.SelectNext, 0i64)
+    let _ = launcher.step(.SelectPrev, 0i64)
+    launcher.selected
+}
+
+test "launcher open, navigate, activate, toggle, and blur" {
+    let launcher = Launcher.new()
+    launcher.replace_catalog(sample_items())
+    assert launcher.check_invariants() is .Ok(())
+
+    let open_fx = launcher.step(.Open { prev_pid: 4242i32 }, 0i64)
+    assert launcher.open
+    assert launcher.prev_pid == 4242i32
+    assert open_fx.len() == 1u64
+    assert open_fx[0u64] is .ShowWindow
+
+    let _ = launcher.step(.QueryChanged { query: "saf" }, 0i64)
+    assert launcher.selected == 0u64
+    let act_fx = launcher.step(.Activate { new_instance: true }, 1_700_000_000_000i64)
+    assert !launcher.open
+    assert launcher.selected == 0u64
+
+    let saw_launch = false
+    let saw_frec = false
+    let saw_term = false
+    let saw_hist = false
+    let saw_haptic = false
+    let saw_trim = false
+    for i in 0u64..act_fx.len() {
+        match act_fx.get_view(i) {
+            .Some(.LaunchApp { bundle_id, new_instance, .. }) => {
+                if bundle_id == "com.apple.Safari" && new_instance { saw_launch = true }
+            }
+            .Some(.SaveFrecency { .. }) => saw_frec = true,
+            .Some(.SaveLearnedTerm { learned }) => if learned.term == "saf" { saw_term = true },
+            .Some(.PushSearchHistory { query, .. }) => if query == "saf" { saw_hist = true },
+            .Some(.Haptic) => saw_haptic = true,
+            .Some(.TrimHeap) => saw_trim = true,
+            _ => {}
+        }
+    }
+    assert saw_launch && saw_frec && saw_term && saw_hist && saw_haptic && saw_trim
+
+    let _ = launcher.step(.Toggle { prev_pid: 999i32 }, 0i64)
+    assert launcher.open
+    let blur_fx = launcher.step(.Blur, 0i64)
+    assert !launcher.open
+    assert match blur_fx.get_view(0u64) {
+        .Some(.HideWindow { restore_pid }) => restore_pid == 999i32,
+        _ => false,
+    }
+    assert blur_fx[1u64] is .TrimHeap
+    assert launcher.check_invariants() is .Ok(())
+}
+
+test "launcher action panel, confirm hide, undo toast, scope cycle, history, and arg pill" {
+    let launcher = Launcher.new()
+    launcher.replace_catalog(sample_items())
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, 0i64)
+
+    let _ = launcher.step(.CycleScope, 0i64)
+    assert launcher.scope is .Applications
+    let _ = launcher.step(.CycleScope, 0i64)
+    assert launcher.scope is .Commands
+    let _ = launcher.step(.CycleScope, 0i64)
+    assert launcher.scope is .All
+
+    let _ = launcher.step(.QueryChanged { query: "safari" }, 0i64)
+    let _ = launcher.step(.ToggleActionPanel, 0i64)
+    assert launcher.action_panel is .Open { .. }
+    for _ in 0u64..10u64 {
+        let _ = launcher.step(.SelectNext, 0i64)
+    }
+    let hide_fx = launcher.step(.ExecuteSelectedAction, 1_000i64)
+    assert launcher.screen is .Root
+    assert launcher.personalization.is_hidden("app:com.apple.Safari")
+    assert launcher.toast is .Some(ts) && ts.undo.is_some()
+    assert hide_fx.len() >= 1u64
+    assert launcher.check_invariants() is .Ok(())
+
+    let undo_fx = launcher.step(.UndoToast, 1_500i64)
+    assert !launcher.personalization.is_hidden("app:com.apple.Safari")
+    assert undo_fx.len() >= 1u64
+
+    let _ = launcher.step(.QueryChanged { query: "google" }, 0i64)
+    let _ = launcher.step(.EnterArgPill, 0i64)
+    assert launcher.arg_pill.is_some()
+    let _ = launcher.step(.ArgQueryChanged { query: "blood lang" }, 0i64)
+    let url_fx = launcher.step(.Activate { new_instance: false }, 2_000i64)
+    let opened_google = for i in 0u64..url_fx.len() {
+        if url_fx.get_view(i) is .Some(.OpenUrl { url }) && url == "https://www.google.com/search?q=blood%20lang" {
+            break true
+        }
+    } else {
+        false
+    }
+    assert opened_google
+
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, 0i64)
+    let _ = launcher.step(.HistoryPrev, 0i64)
+    assert launcher.query == "blood lang"
+    let _ = launcher.step(.HistoryNext, 0i64)
+    assert launcher.query == ""
+    assert launcher.history_cursor.is_none()
+    assert launcher.check_invariants() is .Ok(())
+}
+
+test "launcher selection movement allocates zero bytes" {
+    let launcher = Launcher.new()
+    launcher.replace_catalog(sample_items())
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, 0i64)
+    let selected = move_selection_zero_alloc(mut launcher)
+    assert selected == 1u64
+}
+
+@derive(Copy, Eq, Hash)
+priv enum ModelScreen {
+    Root,
+    CalcHistory,
+    EmojiPicker,
+    Confirm,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum ModelAction {
+    Open,
+    Close,
+    Blur,
+    Query,
+    Next,
+    Prev,
+    ToggleActions,
+    CycleScope,
+    EnterPill,
+    OpenConfirm,
+    OpenCalcHistory,
+    OpenEmoji,
+    Activate,
+    Back,
+    ShrinkCatalog,
+    ClearCatalog,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ModelState {
+    open: bool
+    screen: ModelScreen
+    query_non_empty: bool
+    scope: ScopeFilter
+    entry_count: u64
+    selected: u64
+    calc_history_selected: u64
+    action_panel_open: bool
+    pill_active: bool
+}
+
+@derive(Copy)
+priv struct LauncherModel {
+    skip_clamp: bool
+}
+
+impl verify.Named<ModelAction> for LauncherModel {
+    fn action_name(_m: LauncherModel, a: ModelAction) -> str {
+        match a {
+            .Open => "open",
+            .Close => "close",
+            .Blur => "blur",
+            .Query => "query",
+            .Next => "next",
+            .Prev => "prev",
+            .ToggleActions => "toggle_actions",
+            .CycleScope => "cycle_scope",
+            .EnterPill => "enter_pill",
+            .OpenConfirm => "open_confirm",
+            .OpenCalcHistory => "open_calc_history",
+            .OpenEmoji => "open_emoji",
+            .Activate => "activate",
+            .Back => "back",
+            .ShrinkCatalog => "shrink_catalog",
+            .ClearCatalog => "clear_catalog",
+        }
+    }
+}
+
+priv fn make_items(count: u64) -> Vec<CatalogItem> {
+    let out: Vec<CatalogItem> = []
+    for i in 0u64..count {
+        if i == 0u64 {
+            out.push(CatalogItem.web_fallback(WebFallbackSpec {
+                id: "web:g",
+                title: "Search Google",
+                subtitle: "Web",
+                url_template: "https://google.com/?q={query}",
+                alias: "g",
+            }))
+        } else {
+            out.push(CatalogItem.application("Item $i", "/Applications/Item$i.app", "dev.sigil.item$i"))
+        }
+    }
+    out
+}
+
+priv fn state_to_launcher(s: ModelState) -> Launcher {
+    let l = Launcher.new()
+    l.open = s.open
+    l.scope = s.scope
+    l.query = if s.query_non_empty { "item" } else { "" }
+    l.calc_history = [
+        CalcHistoryItem { expression: "1+1", answer: "2", category: "DECIMAL", created_at_ms: 100i64 },
+        CalcHistoryItem { expression: "2+2", answer: "4", category: "DECIMAL", created_at_ms: 200i64 },
+    ]
+    l.calc_history_selected = s.calc_history_selected
+    l.catalog = Catalog.from_items(make_items(s.entry_count))
+    l.personalization.sync_catalog_defaults(l.catalog)
+    let out = l.engine.search_ranked(l.catalog, l.personalization, l.scope, l.query, 0i64)
+    l.results = out.hits
+    l.display_rows = out.rows
+    l.selected = s.selected
+    l.screen = match s.screen {
+        .Root => .Root,
+        .CalcHistory => .CalculatorHistory,
+        .EmojiPicker => .EmojiPicker,
+        .Confirm => .Confirm { prompt: "Confirm?", pending: .ResetAllRanking },
+    }
+    if s.screen is .Root {
+        if s.pill_active && s.entry_count > 0u64 {
+            l.arg_pill = .Some(ArgPillState {
+                entry_index: 0u64,
+                label: "Search Google",
+                url_template: "https://google.com/?q={query}",
+                arg_query: "",
+            })
+        } else if s.action_panel_open && l.results.len() > 0u64 && s.selected < l.results.len() {
+            let _ = l.step(.ToggleActionPanel, 0i64)
+        }
+    }
+    l
+}
+
+priv fn launcher_model_screen(l: Launcher) -> ModelScreen {
+    match l.screen {
+        .Root => .Root,
+        .CalculatorHistory => .CalcHistory,
+        .EmojiPicker => .EmojiPicker,
+        .Confirm { .. } => .Confirm,
+    }
+}
+
+impl verify.Model<ModelState, ModelAction> for LauncherModel {
+    fn init(_m: LauncherModel, mut out: Vec<ModelState>) {
+        out.push(ModelState {
+            open: false,
+            screen: .Root,
+            query_non_empty: false,
+            scope: .All,
+            entry_count: 3u64,
+            selected: 0u64,
+            calc_history_selected: 0u64,
+            action_panel_open: false,
+            pill_active: false,
+        })
+    }
+
+    fn actions(_m: LauncherModel, _s: ModelState, mut out: Vec<ModelAction>) {
+        out.push(.Open)
+        out.push(.Close)
+        out.push(.Blur)
+        out.push(.Query)
+        out.push(.Next)
+        out.push(.Prev)
+        out.push(.ToggleActions)
+        out.push(.CycleScope)
+        out.push(.EnterPill)
+        out.push(.OpenConfirm)
+        out.push(.OpenCalcHistory)
+        out.push(.OpenEmoji)
+        out.push(.Activate)
+        out.push(.Back)
+        out.push(.ShrinkCatalog)
+        out.push(.ClearCatalog)
+    }
+
+    fn step(m: LauncherModel, s: ModelState, a: ModelAction) -> Option<ModelState> {
+        let launcher = state_to_launcher(s)
+        match a {
+            .Open => { let _ = launcher.step(.Open { prev_pid: 1i32 }, 0i64) }
+            .Close => { let _ = launcher.step(.Close, 0i64) }
+            .Blur => { let _ = launcher.step(.Blur, 0i64) }
+            .Query => { let _ = launcher.step(.QueryChanged { query: "item" }, 0i64) }
+            .Next => { let _ = launcher.step(.SelectNext, 0i64) }
+            .Prev => { let _ = launcher.step(.SelectPrev, 0i64) }
+            .ToggleActions => { let _ = launcher.step(.ToggleActionPanel, 0i64) }
+            .CycleScope => { let _ = launcher.step(.CycleScope, 0i64) }
+            .EnterPill => { let _ = launcher.step(.EnterArgPill, 0i64) }
+            .OpenConfirm => {
+                if launcher.open && !(launcher.screen is .Confirm { .. }) && launcher.arg_pill.is_none() {
+                    launcher.action_panel = .Closed
+                    launcher.calc_history_selected = 0u64
+                    launcher.screen = .Confirm { prompt: "Confirm?", pending: .ResetAllRanking }
+                }
+            }
+            .OpenCalcHistory => { let _ = launcher.step(.OpenCalcHistory, 0i64) }
+            .OpenEmoji => { let _ = launcher.step(.OpenEmojiPicker, 0i64) }
+            .Activate => { let _ = launcher.step(.Activate { new_instance: false }, 100i64) }
+            .Back => { let _ = launcher.step(.Back, 0i64) }
+            .ShrinkCatalog => {
+                if m.skip_clamp {
+                    launcher.catalog = Catalog.from_items(make_items(1u64))
+                    let out = launcher.engine.search_ranked(launcher.catalog, launcher.personalization, launcher.scope, launcher.query, 0i64)
+                    launcher.results = out.hits
+                    launcher.display_rows = out.rows
+                } else {
+                    launcher.replace_catalog(make_items(1u64))
+                }
+            }
+            .ClearCatalog => { launcher.replace_catalog([]) }
+        }
+        .Some(ModelState {
+            open: launcher.open,
+            screen: launcher_model_screen(launcher),
+            query_non_empty: !launcher.query.is_empty(),
+            scope: launcher.scope,
+            entry_count: launcher.catalog.len(),
+            selected: launcher.selected,
+            calc_history_selected: launcher.calc_history_selected,
+            action_panel_open: launcher.action_panel is .Open { .. },
+            pill_active: launcher.arg_pill.is_some(),
+        })
+    }
+
+    fn check(_m: LauncherModel, s: ModelState, mut broken: Vec<verify.FailureId>) {
+        let launcher = state_to_launcher(s)
+        if launcher.check_invariants() is .Err(_) {
+            broken.push(verify.FailureId.invariant("check_invariants", verify.FailureKind.Custom("bounds")))
+        }
+    }
+}
+
+test "verify launcher state machine invariants across screens and mutation gate" {
+    let sp = verify.spec<LauncherModel, ModelState, ModelAction>(LauncherModel { skip_clamp: false })
+    let _ = sp.explore(verify.ExploreOptions { name: "launcher_fsm", max_states: .Some(2500u64), deadlock: false })
+
+    let mutant = verify.spec<LauncherModel, ModelState, ModelAction>(LauncherModel { skip_clamp: true })
+    let explored = mutant.try_explore(verify.ExploreOptions { name: "launcher_fsm_mutant", max_states: .Some(2500u64), deadlock: false })
+    verify.breaks("skip_clamp_on_shrink", explored.verdict, op: .Some("check_invariants"), kind: .Some(verify.FailureKind.Custom("bounds"))).assert_caught()
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OverlayStage {
+    Root,
+    ActionPanel,
+    ArgPill,
+    Confirm,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OverlayAction {
+    OpenActions,
+    OpenPill,
+    OpenConfirm,
+    Dismiss,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OverlayPred {
+    OverlayOpen,
+    AtRoot,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OverlayLaw {
+    Dismiss,
+}
+
+@derive(Copy)
+priv struct OverlayDismissModel {}
+
+impl verify.Named<OverlayAction> for OverlayDismissModel {
+    fn action_name(_m: OverlayDismissModel, a: OverlayAction) -> str {
+        match a {
+            .OpenActions => "open_actions",
+            .OpenPill => "open_pill",
+            .OpenConfirm => "open_confirm",
+            .Dismiss => "dismiss",
+        }
+    }
+}
+
+priv fn overlay_launcher(stage: OverlayStage) -> Launcher {
+    let l = Launcher.new()
+    l.replace_catalog([
+        CatalogItem.web_fallback(WebFallbackSpec {
+            id: "web:google",
+            title: "Search Google",
+            subtitle: "Web Fallback",
+            url_template: "https://www.google.com/search?q={query}",
+            alias: "g",
+        }),
+    ])
+    let _ = l.step(.Open { prev_pid: 0i32 }, 0i64)
+    match stage {
+        .Root => {}
+        .ActionPanel => { let _ = l.step(.ToggleActionPanel, 0i64) }
+        .ArgPill => { let _ = l.step(.EnterArgPill, 0i64) }
+        .Confirm => {
+            l.screen = .Confirm { prompt: "Confirm?", pending: .ResetAllRanking }
+        }
+    }
+    l
+}
+
+impl verify.Model<OverlayStage, OverlayAction> for OverlayDismissModel {
+    fn init(_m: OverlayDismissModel, mut out: Vec<OverlayStage>) {
+        out.push(.Root)
+    }
+
+    fn actions(_m: OverlayDismissModel, _s: OverlayStage, mut out: Vec<OverlayAction>) {
+        out.push(.OpenActions)
+        out.push(.OpenPill)
+        out.push(.OpenConfirm)
+        out.push(.Dismiss)
+    }
+
+    fn step(_m: OverlayDismissModel, s: OverlayStage, a: OverlayAction) -> Option<OverlayStage> {
+        let l = overlay_launcher(s)
+        match a {
+            .OpenActions => { let _ = l.step(.ToggleActionPanel, 0i64) }
+            .OpenPill => { let _ = l.step(.EnterArgPill, 0i64) }
+            .OpenConfirm => {
+                if !(l.screen is .Confirm { .. }) && l.arg_pill.is_none() {
+                    l.action_panel = .Closed
+                    l.screen = .Confirm { prompt: "Confirm?", pending: .ResetAllRanking }
+                }
+            }
+            .Dismiss => { let _ = l.step(.Back, 0i64) }
+        }
+        let next = if l.screen is .Confirm { .. } {
+            OverlayStage.Confirm
+        } else if l.action_panel is .Open { .. } {
+            OverlayStage.ActionPanel
+        } else if l.arg_pill.is_some() {
+            OverlayStage.ArgPill
+        } else {
+            OverlayStage.Root
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Temporal<OverlayStage, OverlayAction, OverlayPred, OverlayLaw> for OverlayDismissModel {
+    fn holds(_m: OverlayDismissModel, p: OverlayPred, s: OverlayStage) -> bool {
+        match p {
+            .OverlayOpen => !(s is .Root),
+            .AtRoot => s is .Root,
+        }
+    }
+
+    fn law(_m: OverlayDismissModel, a: OverlayAction) -> Option<OverlayLaw> {
+        match a {
+            .Dismiss => .Some(.Dismiss),
+            .OpenActions | .OpenPill | .OpenConfirm => .None,
+        }
+    }
+}
+
+test "verify overlays always return to root under fair dismiss" {
+    let model = OverlayDismissModel {}
+    let sp = verify.spec<OverlayDismissModel, OverlayStage, OverlayAction>(model)
+    let explored = sp.try_explore(verify.ExploreOptions { name: "overlay_dismiss" })
+    let props: Vec<verify.Property<OverlayPred>> = [
+        verify.Property.LeadsTo { trigger: .OverlayOpen, response: .AtRoot },
+    ]
+    let fair: Vec<verify.Fairness<OverlayLaw>> = [
+        verify.Fairness.Strong { law: .Dismiss },
+    ]
+    let proof: verify.Proof<OverlayAction> = sp.try_liveness_of(explored.space.clone(), props, fair, .{ name: "overlay_dismiss" })
+    assert proof is .Proved { .. }
+}
+
+test "launcher calculator hero focus, copy, history screen, and system action confirm" {
+    let l = Launcher.new()
+    let items: Vec<CatalogItem> = [
+        CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+    ]
+    let builtins = builtin_items()
+    for b in move builtins {
+        items.push(move b)
+    }
+    l.replace_catalog(move items)
+    let _ = l.step(.Open { prev_pid: 0i32 }, 0i64)
+
+    let _ = l.step(.QueryChanged { query: "0.1 + 0.2" }, 0i64)
+    assert l.calc_result.is_some()
+    assert l.calc_focused
+    let copy_fx = l.step(.Activate { new_instance: false }, 5_000i64)
+    let saw_copy = for i in 0u64..copy_fx.len() {
+        if copy_fx.get_view(i) is .Some(.CopyToClipboard { text }) && text == "0.3" {
+            break true
+        }
+    } else {
+        false
+    }
+    assert saw_copy
+    assert l.calc_history.len() == 1u64
+    assert l.open
+
+    let _ = l.step(.SelectNext, 0i64)
+    assert !l.calc_focused
+    let _ = l.step(.SelectPrev, 0i64)
+    assert l.calc_focused
+
+    let _ = l.step(.OpenCalcHistory, 0i64)
+    assert l.screen is .CalculatorHistory
+    assert l.filtered_calc_history().len() == 1u64
+    assert l.check_invariants() is .Ok(())
+    let _ = l.step(.Back, 0i64)
+    assert l.screen is .Root
+
+    let _ = l.step(.QueryChanged { query: "empty trash" }, 0i64)
+    let _ = l.step(.Activate { new_instance: false }, 6_000i64)
+    assert l.screen is .Confirm { .. }
+    assert l.check_invariants() is .Ok(())
+    let trash_fx = l.step(.ConfirmAccept, 6_100i64)
+    let ran_trash = for i in 0u64..trash_fx.len() {
+        if trash_fx.get_view(i) is .Some(.RunSystemAction { action: .EmptyTrash }) {
+            break true
+        }
+    } else {
+        false
+    }
+    assert ran_trash
+}
+
+test "running apps expose quit and reveal, empty root declutters commands, sleep runs immediately" {
+    let items: Vec<CatalogItem> = [
+        CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+        CatalogItem.system_action("sys:sleep", "Sleep", "System // Power"),
+    ]
+    let l = Launcher.new()
+    l.set_running_apps(["com.apple.Safari"])
+    l.replace_catalog(items)
+    let _ = l.step(.Open { prev_pid: 777i32 }, 0i64)
+    assert l.is_compact()
+
+    let saw_cmd_hdr = for i in 0u64..l.display_rows.len() {
+        if l.display_rows[i] is .SectionHeader { kind: .Commands, .. } {
+            break true
+        }
+    } else {
+        false
+    }
+    assert !saw_cmd_hdr
+    assert l.is_app_running("com.apple.Safari")
+
+    let _ = l.step(.ToggleActionPanel, 0i64)
+    assert !l.is_compact()
+    let saw_reveal = false
+    let saw_quit = false
+    if l.action_panel is .Open { actions, .. } {
+        for i in 0u64..actions.len() {
+            if actions[i].kind is .RevealInFinder { saw_reveal = true }
+            if actions[i].kind is .QuitApp { saw_quit = true }
+        }
+    }
+    assert saw_reveal && saw_quit
+    let _ = l.step(.ToggleActionPanel, 0i64)
+
+    let _ = l.step(.QueryChanged { query: "sleep" }, 0i64)
+    assert !l.is_compact()
+    let sleep_fx = l.step(.Activate { new_instance: false }, 1_000i64)
+    let ran_sleep = for i in 0u64..sleep_fx.len() {
+        if sleep_fx.get_view(i) is .Some(.RunSystemAction { action: .Sleep }) {
+            break true
+        }
+    } else {
+        false
+    }
+    assert ran_sleep
+    assert !l.open
+}

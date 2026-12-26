@@ -1,0 +1,545 @@
+namespace sigil.core
+
+pub const TIER_EXACT: u8 = 3u8
+pub const TIER_MATCH: u8 = 2u8
+pub const TIER_TYPO: u8 = 1u8
+pub const TIER_DEFAULT: u8 = 0u8
+
+priv const ALIAS_EXACT_SCORE: i64 = 200_000i64
+priv const EXACT_SCORE: i64 = 100_000i64
+priv const PREFIX_BOOST: i64 = 256i64
+priv const SUBTITLE_PENALTY: i64 = 120i64
+priv const BUNDLE_PENALTY: i64 = 80i64
+priv const TYPO_BASE_SCORE: i64 = 500i64
+priv const MAX_FRECENCY_BONUS: i64 = 5_000i64
+priv const MAX_SUGGESTIONS: u64 = 5u64
+
+priv fn push_translit_char(mut out: std.text.Builder, c: u32) {
+    if c < 128u32 {
+        let b = c.to_u8()
+        let lower = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+        out.push_byte(lower)
+        return
+    }
+    match c {
+        0x00DFu32 => out.push_str("ss"),
+        0x00C6u32 | 0x00E6u32 => out.push_str("ae"),
+        0x00D8u32 | 0x00F8u32 => out.push_str("o"),
+        0x0110u32 | 0x0111u32 => out.push_str("d"),
+        0x0141u32 | 0x0142u32 => out.push_str("l"),
+        0x0152u32 | 0x0153u32 => out.push_str("oe"),
+        0x00DEu32 | 0x00FEu32 => out.push_str("th"),
+        0x00D0u32 | 0x00F0u32 => out.push_str("d"),
+        0x0131u32 => out.push_str("i"),
+        0x0126u32 | 0x0127u32 => out.push_str("h"),
+        0x00C0u32 | 0x00C1u32 | 0x00C2u32 | 0x00C3u32 | 0x00C4u32 | 0x00C5u32
+        | 0x00E0u32 | 0x00E1u32 | 0x00E2u32 | 0x00E3u32 | 0x00E4u32 | 0x00E5u32 => out.push_str("a"),
+        0x00C7u32 | 0x00E7u32 => out.push_str("c"),
+        0x00C8u32 | 0x00C9u32 | 0x00CAu32 | 0x00CBu32
+        | 0x00E8u32 | 0x00E9u32 | 0x00EAu32 | 0x00EBu32 => out.push_str("e"),
+        0x00CCu32 | 0x00CDu32 | 0x00CEu32 | 0x00CFu32
+        | 0x00ECu32 | 0x00EDu32 | 0x00EEu32 | 0x00EFu32 => out.push_str("i"),
+        0x00D1u32 | 0x00F1u32 => out.push_str("n"),
+        0x00D2u32 | 0x00D3u32 | 0x00D4u32 | 0x00D5u32 | 0x00D6u32
+        | 0x00F2u32 | 0x00F3u32 | 0x00F4u32 | 0x00F5u32 | 0x00F6u32 => out.push_str("o"),
+        0x00D9u32 | 0x00DAu32 | 0x00DBu32 | 0x00DCu32
+        | 0x00F9u32 | 0x00FAu32 | 0x00FBu32 | 0x00FCu32 => out.push_str("u"),
+        0x00DDu32 | 0x00FDu32 | 0x00FFu32 => out.push_str("y"),
+        v if v >= 0x0300u32 && v <= 0x036Fu32 => {}
+        _ => {
+            let _ = out.push_scalar(c)
+        }
+    }
+}
+
+/// Lowercases and folds common diacritics and ligatures into ASCII, taking a fast path for pure ASCII.
+pub fn transliterate(s: str) -> str {
+    let bs: [u8] = s
+    let n = bs.len()
+    if n == 0u64 {
+        return ""
+    }
+    let non_ascii = std.bytes.find_non_ascii(bs, 0u64, n)
+    if non_ascii == n {
+        let has_upper = for i in 0u64..n {
+            if bs[i] >= 65u8 && bs[i] <= 90u8 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_upper {
+            return s.clone()
+        }
+        return std.text.ascii_lower_str(s)
+    }
+    let out = std.text.Builder.with_capacity(n + 4u64)
+    for c: u32 in s.chars() {
+        push_translit_char(mut out, c)
+    }
+    out.finish()
+}
+
+pub fn fold_query(s: str) -> str {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    transliterate(trimmed)
+}
+
+priv fn is_word_sep(b: u8) -> bool {
+    b == 32u8 || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8 || b == 40u8 || b == 41u8
+}
+
+/// Returns true when `a` and `b` are within Damerau-Levenshtein edit distance 1
+/// (exact, 1 substitution, 1 insertion, 1 deletion, or 1 adjacent transposition).
+pub fn damerau_within_one(a: str, b: str) -> bool {
+    std.text.damerau_levenshtein(a, b, 1u64).is_some()
+}
+
+priv fn matches_typo(query: str, title_folded: str) -> bool {
+    let nq = query.len()
+    let tf_bytes: [u8] = title_folded
+    let nt = tf_bytes.len()
+    if nq < 3u64 || nt == 0u64 {
+        return false
+    }
+    if damerau_within_one(query, title_folded) {
+        return true
+    }
+    let start = 0u64
+    while start < nt {
+        while start < nt && is_word_sep(tf_bytes[start]) {
+            start += 1u64
+        }
+        if start >= nt {
+            break
+        }
+        let end = start
+        while end < nt && !is_word_sep(tf_bytes[end]) {
+            end += 1u64
+        }
+        if title_folded.is_char_boundary(start) && title_folded.is_char_boundary(end) {
+            let word = title_folded[start..end]
+            if damerau_within_one(query, word) {
+                return true
+            }
+            if word.len() > nq && nq >= 4u64 && word.is_char_boundary(nq) {
+                if damerau_within_one(query, word[0u64..nq]) {
+                    return true
+                }
+            }
+        }
+        start = end + 1u64
+    }
+    false
+}
+
+priv fn compare_desc_i64(a: i64, b: i64) -> Ordering {
+    if a > b {
+        .Less
+    } else if a < b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn compare_desc_u8(a: u8, b: u8) -> Ordering {
+    if a > b {
+        .Less
+    } else if a < b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn compare_asc_u64(a: u64, b: u64) -> Ordering {
+    if a < b {
+        .Less
+    } else if a > b {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn frecency_sort_key(score: f64) -> i64 {
+    if !std.f64.is_finite(score) || score <= 1.0 {
+        return 0i64
+    }
+    let scaled = (score - 1.0) * 1_000.0
+    if !std.f64.is_finite(scaled) {
+        return 0i64
+    }
+    if scaled >= (std.i64.MAX / 2i64).to_f64() {
+        std.i64.MAX / 2i64
+    } else {
+        scaled.to_i64()
+    }
+}
+
+priv fn sort_by_score_and_title(mut xs: Vec<SearchHit>, v: CatalogItem.SoA.View) {
+    xs.sort_by { a, b =>
+        let s_ord = compare_desc_i64(a.score, b.score)
+        if s_ord != .Equal { return s_ord }
+        let t_ord = std.text.cmp(v.title_folded[a.entry_index], v.title_folded[b.entry_index])
+        if t_ord != .Equal { return t_ord }
+        std.text.cmp(v.id[a.entry_index], v.id[b.entry_index])
+    }
+}
+
+priv fn sort_by_priority(mut xs: Vec<SearchHit>, v: CatalogItem.SoA.View) {
+    xs.sort_by { a, b =>
+        let p_ord = compare_desc_u8(v.priority[a.entry_index], v.priority[b.entry_index])
+        if p_ord != .Equal { return p_ord }
+        let t_ord = std.text.cmp(v.title_folded[a.entry_index], v.title_folded[b.entry_index])
+        if t_ord != .Equal { return t_ord }
+        std.text.cmp(v.id[a.entry_index], v.id[b.entry_index])
+    }
+}
+
+priv fn list_contains_str(xs: [str], needle: str) -> bool {
+    for i in 0u64..xs.len() {
+        if xs[i] == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn matches_scope(kind: EntryKind, scope: ScopeFilter) -> bool {
+    match scope {
+        .All => true,
+        .Applications => kind is .Application,
+        .Commands => !(kind is .Application),
+    }
+}
+
+priv fn frecency_bonus_i64(score: f64) -> i64 {
+    if !std.f64.is_finite(score) || score <= 1.0 {
+        return 0i64
+    }
+    let scaled = (score - 1.0) * 10.0
+    if !std.f64.is_finite(scaled) || scaled <= 0.0 {
+        return 0i64
+    }
+    if scaled >= MAX_FRECENCY_BONUS.to_f64() {
+        MAX_FRECENCY_BONUS
+    } else {
+        scaled.to_i64()
+    }
+}
+
+priv fn push_section(
+    mut out_hits: Vec<SearchHit>,
+    mut out_rows: Vec<DisplayRow>,
+    section: SectionKind,
+    move section_hits: Vec<SearchHit>,
+    mut next_slot: u8,
+) {
+    let n = section_hits.len()
+    if n == 0u64 {
+        return
+    }
+    out_rows.push(.SectionHeader { kind: section, count: n })
+    for hit in move section_hits {
+        let hit_idx = out_hits.len()
+        let slot = if next_slot >= 1u8 && next_slot <= 9u8 {
+            let s = next_slot
+            next_slot += 1u8
+            s
+        } else {
+            0u8
+        }
+        out_hits.push(move hit)
+        out_rows.push(.Entry { hit_index: hit_idx, section: section, slot: slot })
+    }
+}
+
+pub struct SearchEngine {
+    matcher: fuzzy.Matcher
+}
+
+pub fn SearchEngine.new() -> SearchEngine {
+    SearchEngine { matcher: fuzzy.Matcher.new(.Insensitive) }
+}
+
+pub fn SearchEngine.search_ranked(
+    mut eng: SearchEngine,
+    catalog: Catalog,
+    pers: Personalization,
+    scope: ScopeFilter,
+    raw_query: str,
+    now_ms: i64,
+) -> SearchOutput {
+    let q = fold_query(raw_query)
+    let v = catalog.items.view_of()
+    let count = catalog.len()
+
+    let out_hits: Vec<SearchHit> = Vec.with_capacity(count)
+    let out_rows: Vec<DisplayRow> = Vec.with_capacity(count + 6u64)
+
+    if q.is_empty() {
+        let favorites: Vec<SearchHit> = []
+        let suggestions: Vec<SearchHit> = []
+        let commands: Vec<SearchHit> = []
+        let applications: Vec<SearchHit> = []
+
+        for i in 0u64..count {
+            let id_str = v.id[i]
+            if pers.is_hidden(id_str) || !matches_scope(v.kind[i], scope) {
+                continue
+            }
+            let fscore = pers.score_of(id_str, now_ms)
+            let hit = SearchHit {
+                entry_index: i,
+                score: frecency_sort_key(fscore),
+                tier: TIER_DEFAULT,
+                match_indices: [],
+            }
+            if pers.is_pinned(id_str) {
+                favorites.push(move hit)
+            } else if pers.has_visited(id_str) && fscore > 1.0 {
+                suggestions.push(move hit)
+            } else if v.kind[i] is .Application {
+                applications.push(move hit)
+            } else {
+                commands.push(move hit)
+            }
+        }
+
+        sort_by_score_and_title(mut favorites, v)
+        sort_by_score_and_title(mut suggestions, v)
+
+        let capped_suggestions: Vec<SearchHit> = []
+        let overflow_commands: Vec<SearchHit> = []
+        let overflow_apps: Vec<SearchHit> = []
+        let s_idx = 0u64
+        for hit in move suggestions {
+            if s_idx < MAX_SUGGESTIONS {
+                capped_suggestions.push(move hit)
+            } else if v.kind[hit.entry_index] is .Application {
+                overflow_apps.push(move hit)
+            } else {
+                overflow_commands.push(move hit)
+            }
+            s_idx += 1u64
+        }
+        for hit in move overflow_commands {
+            commands.push(move hit)
+        }
+        for hit in move overflow_apps {
+            applications.push(move hit)
+        }
+
+        sort_by_priority(mut commands, v)
+        sort_by_priority(mut applications, v)
+
+        let show_commands = (scope is .Commands) || applications.is_empty()
+        let slot = 1u8
+        push_section(mut out_hits, mut out_rows, .Favorites, move favorites, mut slot)
+        push_section(mut out_hits, mut out_rows, .Suggestions, move capped_suggestions, mut slot)
+        if show_commands {
+            push_section(mut out_hits, mut out_rows, .Commands, move commands, mut slot)
+        }
+        push_section(mut out_hits, mut out_rows, .Applications, move applications, mut slot)
+        return SearchOutput { hits: out_hits, rows: out_rows }
+    }
+
+    let q_bytes: [u8] = q
+    let q_has_dot = q.contains(".")
+    let indices_scratch: Vec<u64> = Vec.with_capacity(q_bytes.len() + 8u64)
+    let alias_hit_id = match pers.alias_target(q) {
+        .Some(target) => target.to_owned(),
+        .None => "",
+    }
+    let learned_ids = pers.learned_entry_ids(q, now_ms)
+
+    let results: Vec<SearchHit> = Vec.with_capacity(count)
+    let web_fallbacks: Vec<SearchHit> = []
+
+    for i in 0u64..count {
+        let id_str = v.id[i]
+        if pers.is_hidden(id_str) || !matches_scope(v.kind[i], scope) {
+            continue
+        }
+
+        let title_raw = v.title[i]
+        let title_folded = v.title_folded[i]
+        let subtitle_folded = v.subtitle_folded[i]
+        let bundle_id = v.bundle_id[i]
+
+        let matched = false
+        let best_tier = TIER_DEFAULT
+        let best_score = 0i64
+        let match_indices: Vec<u64> = []
+
+        if !alias_hit_id.is_empty() && id_str == alias_hit_id {
+            matched = true
+            best_tier = TIER_EXACT
+            best_score = ALIAS_EXACT_SCORE
+        } else if title_folded == q {
+            matched = true
+            best_tier = TIER_EXACT
+            best_score = EXACT_SCORE
+            let tb: [u8] = title_raw
+            for idx in 0u64..tb.len() {
+                match_indices.push(idx)
+            }
+        } else {
+            let title_bytes: [u8] = title_raw
+            if eng.matcher.score_only_folded(q_bytes, title_bytes, .Fold) is .Some(raw_s) {
+                matched = true
+                best_tier = TIER_MATCH
+                best_score = raw_s + (if title_folded.starts_with(q) { PREFIX_BOOST } else { 0i64 })
+                indices_scratch.clear()
+                let _ = eng.matcher.match_indices_folded_into(q_bytes, title_bytes, .Fold, mut indices_scratch)
+                for idx in 0u64..indices_scratch.len() {
+                    match_indices.push(indices_scratch[idx])
+                }
+            } else if std.bytes.find_non_ascii(title_bytes, 0u64, title_bytes.len()) < title_bytes.len() {
+                let tf_bytes: [u8] = title_folded
+                if eng.matcher.score_only_folded(q_bytes, tf_bytes, .Fold) is .Some(fold_s) {
+                    matched = true
+                    best_tier = TIER_MATCH
+                    best_score = fold_s + (if title_folded.starts_with(q) { PREFIX_BOOST } else { 0i64 })
+                }
+            }
+
+            if !subtitle_folded.is_empty() && subtitle_folded != title_folded {
+                let sub_bytes: [u8] = subtitle_folded
+                if eng.matcher.score_only_folded(q_bytes, sub_bytes, .Fold) is .Some(sub_s) {
+                    let adjusted = sub_s - SUBTITLE_PENALTY
+                    if !matched || adjusted > best_score {
+                        matched = true
+                        best_tier = TIER_MATCH
+                        best_score = adjusted
+                        match_indices.clear()
+                    }
+                }
+            }
+
+            if q_has_dot && !bundle_id.is_empty() && !(v.kind[i] is .WebFallback) {
+                let bid_bytes: [u8] = bundle_id
+                if eng.matcher.score_only_folded(q_bytes, bid_bytes, .Fold) is .Some(bid_s) {
+                    let adjusted = bid_s - BUNDLE_PENALTY
+                    if !matched || adjusted > best_score {
+                        matched = true
+                        best_tier = TIER_MATCH
+                        best_score = adjusted
+                        match_indices.clear()
+                    }
+                }
+            }
+
+            if !matched && matches_typo(q, title_folded) {
+                matched = true
+                best_tier = TIER_TYPO
+                let penalty = if title_folded.len() > 50u64 { 50i64 } else { title_folded.len().to_i64() }
+                best_score = TYPO_BASE_SCORE - penalty
+            }
+        }
+
+        let learned_b = if !learned_ids.is_empty() && list_contains_str(learned_ids.view_of(), id_str) {
+            LEARNED_TERM_EXACT_BOOST
+        } else {
+            0i64
+        }
+        if !matched && learned_b > 0i64 {
+            matched = true
+            best_tier = TIER_MATCH
+            best_score = 0i64
+        }
+
+        if matched {
+            let f_bonus = frecency_bonus_i64(pers.score_of(id_str, now_ms))
+            results.push(SearchHit {
+                entry_index: i,
+                score: best_score + learned_b + f_bonus,
+                tier: best_tier,
+                match_indices: match_indices,
+            })
+        } else if v.kind[i] is .WebFallback {
+            let pin_bias = if pers.is_pinned(id_str) { std.i64.MAX / 4i64 } else { 0i64 }
+            let f_key = frecency_sort_key(pers.score_of(id_str, now_ms))
+            web_fallbacks.push(SearchHit {
+                entry_index: i,
+                score: pin_bias + f_key,
+                tier: TIER_DEFAULT,
+                match_indices: [],
+            })
+        }
+    }
+
+    results.sort_by { a, b =>
+        let tier_ord = compare_desc_u8(a.tier, b.tier)
+        if tier_ord != .Equal { return tier_ord }
+        let score_ord = compare_desc_i64(a.score, b.score)
+        if score_ord != .Equal { return score_ord }
+        let prio_ord = compare_desc_u8(v.priority[a.entry_index], v.priority[b.entry_index])
+        if prio_ord != .Equal { return prio_ord }
+        let len_ord = compare_asc_u64(v.title[a.entry_index].len(), v.title[b.entry_index].len())
+        if len_ord != .Equal { return len_ord }
+        let name_ord = std.text.cmp(v.title_folded[a.entry_index], v.title_folded[b.entry_index])
+        if name_ord != .Equal { return name_ord }
+        std.text.cmp(v.id[a.entry_index], v.id[b.entry_index])
+    }
+
+    sort_by_score_and_title(mut web_fallbacks, v)
+
+    let slot = 1u8
+    push_section(mut out_hits, mut out_rows, .Results, move results, mut slot)
+    push_section(mut out_hits, mut out_rows, .WebFallbacks, move web_fallbacks, mut slot)
+    SearchOutput { hits: out_hits, rows: out_rows }
+}
+
+pub fn format_preview(raw: str, max_chars: u64) -> str {
+    let cap = if max_chars == 0u64 { 1u64 } else { max_chars }
+    let out = std.bytes.Bytes.with_capacity(if cap < 160u64 { cap * 2u64 } else { 320u64 })
+    let chars = 0u64
+    let pending_space = false
+    let emitted = false
+    let truncated = false
+    let pos = 0u64
+    let n = raw.len()
+    while pos < n {
+        let d = std.text.decode_char(raw, pos)
+        let step = if d.len > 0u64 { d.len } else { 1u64 }
+        let ch = d.c
+        if ch == 32u32 || ch == 9u32 || ch == 10u32 || ch == 13u32 {
+            if emitted {
+                pending_space = true
+            }
+        } else {
+            if chars >= cap {
+                truncated = true
+                break
+            }
+            if pending_space {
+                out.push_byte(32u8)
+                pending_space = false
+                chars += 1u64
+                if chars >= cap {
+                    truncated = true
+                    break
+                }
+            }
+            if pos + step <= n && raw.is_char_boundary(pos) && raw.is_char_boundary(pos + step) {
+                let slice: [u8] = raw[pos..pos + step]
+                out.push_bytes(slice)
+            }
+            emitted = true
+            chars += 1u64
+        }
+        pos += step
+    }
+    if truncated {
+        out.push_str("…")
+    }
+    std.bytes.Bytes.into_str(move out) catch {
+        std.Malformed { .. } => raw.clone(),
+    }
+}

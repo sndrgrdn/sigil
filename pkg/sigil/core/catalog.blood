@@ -1,0 +1,170 @@
+namespace sigil.core
+
+pub const PRIORITY_APPLICATION: u8 = 5u8
+pub const PRIORITY_SYSTEM_ACTION: u8 = 35u8
+pub const PRIORITY_COMMAND: u8 = 40u8
+pub const PRIORITY_WEB_FALLBACK: u8 = 20u8
+
+pub struct Catalog {
+    pub items: CatalogItem.SoA
+}
+
+pub fn Catalog.new() -> Catalog {
+    Catalog { items: CatalogItem.SoA.new() }
+}
+
+pub fn Catalog.from_items(move items: Vec<CatalogItem>) -> Catalog {
+    let soa = CatalogItem.SoA.with_capacity(items.len())
+    for item in move items {
+        soa.push(move item)
+    }
+    Catalog { items: soa }
+}
+
+pub fn Catalog.len(c: Catalog) -> u64 {
+    c.items.len()
+}
+
+pub fn Catalog.is_empty(c: Catalog) -> bool {
+    c.items.is_empty()
+}
+
+pub fn Catalog.get_view(c: Catalog, index: u64) -> Option<CatalogItem.SoA.Ref> {
+    c.items.get_view(index)
+}
+
+pub fn CatalogItem.application(title: str, path: str, bundle_id: str) -> CatalogItem {
+    let id_str = if !bundle_id.is_empty() {
+        "app:$bundle_id"
+    } else {
+        "app:$path"
+    }
+    CatalogItem {
+        id: id_str,
+        title: title.clone(),
+        title_folded: transliterate(title),
+        subtitle: "Application",
+        subtitle_folded: "application",
+        bundle_id: bundle_id.clone(),
+        path: path.clone(),
+        kind: .Application,
+        priority: PRIORITY_APPLICATION,
+    }
+}
+
+pub struct WebFallbackSpec {
+    pub id: str
+    pub title: str
+    pub subtitle: str
+    pub url_template: str
+    pub alias: str
+}
+
+pub fn CatalogItem.web_fallback(spec: WebFallbackSpec) -> CatalogItem {
+    CatalogItem {
+        id: spec.id.clone(),
+        title: spec.title.clone(),
+        title_folded: transliterate(spec.title),
+        subtitle: spec.subtitle.clone(),
+        subtitle_folded: transliterate(spec.subtitle),
+        bundle_id: spec.alias.clone(),
+        path: spec.url_template.clone(),
+        kind: .WebFallback,
+        priority: PRIORITY_WEB_FALLBACK,
+    }
+}
+
+pub fn CatalogItem.builtin_command(id: str, title: str, subtitle: str) -> CatalogItem {
+    CatalogItem {
+        id: id.clone(),
+        title: title.clone(),
+        title_folded: transliterate(title),
+        subtitle: subtitle.clone(),
+        subtitle_folded: transliterate(subtitle),
+        bundle_id: "",
+        path: "",
+        kind: .BuiltinCommand,
+        priority: PRIORITY_COMMAND,
+    }
+}
+
+pub fn CatalogItem.system_action(id: str, title: str, breadcrumb: str) -> CatalogItem {
+    CatalogItem {
+        id: id.clone(),
+        title: title.clone(),
+        title_folded: transliterate(title),
+        subtitle: breadcrumb.clone(),
+        subtitle_folded: transliterate(breadcrumb),
+        bundle_id: "",
+        path: "",
+        kind: .SystemAction,
+        priority: PRIORITY_SYSTEM_ACTION,
+    }
+}
+
+pub fn system_action_for_id(id: str) -> Option<SystemActionId> {
+    match id {
+        "sys:toggle_dark_mode" => .Some(.ToggleDarkMode),
+        "sys:lock_screen" => .Some(.LockScreen),
+        "sys:sleep" => .Some(.Sleep),
+        "sys:empty_trash" => .Some(.EmptyTrash),
+        "sys:volume_up" => .Some(.VolumeUp),
+        "sys:volume_down" => .Some(.VolumeDown),
+        "sys:toggle_mute" => .Some(.ToggleMute),
+        "sys:audio_output" => .Some(.AudioOutput),
+        "sys:open_bluetooth" => .Some(.OpenBluetooth),
+        "sys:open_wifi" => .Some(.OpenWifi),
+        "sys:open_system_settings" => .Some(.OpenSystemSettings),
+        "sys:open_sound_settings" => .Some(.OpenSoundSettings),
+        "sys:open_display_settings" => .Some(.OpenDisplaySettings),
+        "sys:open_keyboard_settings" => .Some(.OpenKeyboardSettings),
+        "sys:open_privacy_settings" => .Some(.OpenPrivacySettings),
+        _ => .None,
+    }
+}
+
+pub fn builtin_items() -> Vec<CatalogItem> {
+    [
+        CatalogItem.builtin_command("cmd:unhide_all", "Unhide All Commands", "Restore hidden entries"),
+        CatalogItem.builtin_command("cmd:reset_ranking", "Reset Frecency Ranking", "Clear learned search history"),
+        CatalogItem.web_fallback(WebFallbackSpec {
+            id: "web:google",
+            title: "Search Google",
+            subtitle: "Web Fallback",
+            url_template: "https://www.google.com/search?q={query}",
+            alias: "g",
+        }),
+        CatalogItem.web_fallback(WebFallbackSpec {
+            id: "web:duckduckgo",
+            title: "Search DuckDuckGo",
+            subtitle: "Web Fallback",
+            url_template: "https://duckduckgo.com/?q={query}",
+            alias: "ddg",
+        }),
+        CatalogItem.web_fallback(WebFallbackSpec {
+            id: "web:github",
+            title: "Search GitHub",
+            subtitle: "Web Fallback",
+            url_template: "https://github.com/search?q={query}",
+            alias: "gh",
+        }),
+        CatalogItem.builtin_command("cmd:calc_history", "Calculator History", "Calculator // History"),
+        CatalogItem.builtin_command("cmd:refresh_rates", "Refresh Currency Rates", "Calculator // Currency"),
+        CatalogItem.system_action("sys:toggle_dark_mode", "Toggle Dark Mode", "System // Appearance"),
+        CatalogItem.system_action("sys:lock_screen", "Lock Screen", "System // Security"),
+        CatalogItem.system_action("sys:sleep", "Sleep", "System // Power"),
+        CatalogItem.system_action("sys:empty_trash", "Empty Trash", "System // Finder"),
+        CatalogItem.system_action("sys:volume_up", "Volume Up", "System // Audio"),
+        CatalogItem.system_action("sys:volume_down", "Volume Down", "System // Audio"),
+        CatalogItem.system_action("sys:toggle_mute", "Toggle Mute", "System // Audio"),
+        CatalogItem.system_action("sys:audio_output", "Audio Output", "System // Audio"),
+        CatalogItem.system_action("sys:open_bluetooth", "Bluetooth Settings", "System // Network"),
+        CatalogItem.system_action("sys:open_wifi", "Wi-Fi Settings", "System // Network"),
+        CatalogItem.system_action("sys:open_system_settings", "System Settings", "System // Settings"),
+        CatalogItem.system_action("sys:open_sound_settings", "Sound Settings", "System // Settings"),
+        CatalogItem.system_action("sys:open_display_settings", "Display Settings", "System // Settings"),
+        CatalogItem.system_action("sys:open_keyboard_settings", "Keyboard Settings", "System // Settings"),
+        CatalogItem.system_action("sys:open_privacy_settings", "Privacy & Security", "System // Settings"),
+        CatalogItem.builtin_command("cmd:emoji_picker", "Emoji & Symbols", "Emoji // Picker"),
+    ]
+}

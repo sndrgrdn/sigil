@@ -1,0 +1,329 @@
+namespace sigil.core
+
+priv const MAX_HISTORY: u64 = 50u64
+pub const LEARNED_TERM_EXACT_BOOST: i64 = 50_000i64
+
+pub struct Personalization {
+    frecency: std.Map<str, FrecencyRecord>
+    learned: Vec<LearnedTerm>
+    prefs: std.Map<str, EntryPref>
+    aliases: trie.RadixMap<str>
+    default_aliases: Vec<(str, str)>
+    pub history: Vec<str>
+}
+
+pub fn Personalization.new() -> Personalization {
+    Personalization {
+        frecency: std.Map.new<str, FrecencyRecord>(),
+        learned: [],
+        prefs: std.Map.new<str, EntryPref>(),
+        aliases: trie.RadixMap.new<str>(),
+        default_aliases: [],
+        history: [],
+    }
+}
+
+priv fn rebuild_alias_trie(mut p: Personalization) {
+    p.aliases.clear()
+    for i in 0u64..p.default_aliases.len() {
+        let entry_id = p.default_aliases[i].0
+        let raw_alias = p.default_aliases[i].1
+        let alias = fold_query(raw_alias)
+        if alias.is_empty() {
+            continue
+        }
+        let overridden = match p.prefs.get_view_str(entry_id) {
+            .Some(pref) => pref.hidden || !pref.alias.is_empty(),
+            .None => false,
+        }
+        if !overridden {
+            p.aliases.insert_str(alias, entry_id.clone())
+        }
+    }
+    let keys = p.prefs.keys_view()
+    let vals = p.prefs.values_view()
+    for i in 0u64..keys.len() {
+        let pref = vals[i]
+        if !pref.hidden && !pref.alias.is_empty() {
+            let alias = fold_query(pref.alias)
+            if !alias.is_empty() {
+                p.aliases.insert_str(alias, keys[i].clone())
+            }
+        }
+    }
+}
+
+pub fn Personalization.sync_catalog_defaults(mut p: Personalization, catalog: Catalog) {
+    p.default_aliases.clear()
+    let v = catalog.items.view_of()
+    for i in 0u64..catalog.len() {
+        if v.kind[i] is .WebFallback {
+            let alias = v.bundle_id[i]
+            if !alias.is_empty() {
+                p.default_aliases.push((v.id[i].clone(), alias.clone()))
+            }
+        }
+    }
+    rebuild_alias_trie(mut p)
+}
+
+priv fn keep_recent_history(move history: Vec<str>) -> Vec<str> {
+    let n = history.len()
+    if n <= MAX_HISTORY {
+        return history
+    }
+    let start = n - MAX_HISTORY
+    let out: Vec<str> = Vec.with_capacity(MAX_HISTORY)
+    for i in start..n {
+        out.push(history[i].clone())
+    }
+    out
+}
+
+pub fn Personalization.load_snapshot(mut p: Personalization, move snapshot: PersonalizationSnapshot, now_ms: i64) {
+    p.frecency.clear()
+    for rec in move snapshot.frecency {
+        let key = rec.entry_id.clone()
+        p.frecency.insert(move key, move rec)
+    }
+
+    p.learned.clear()
+    for lt in move snapshot.learned {
+        if now_ms == 0i64 || lt.updated_at_ms >= now_ms - SEARCH_TERM_WINDOW_MS {
+            p.learned.push(move lt)
+        }
+    }
+
+    p.prefs.clear()
+    for pref in move snapshot.prefs {
+        let key = pref.entry_id.clone()
+        p.prefs.insert(move key, move pref)
+    }
+
+    p.history.clear()
+    for q in move snapshot.history {
+        let trimmed = q.trim()
+        if !trimmed.is_empty() {
+            p.history.push(trimmed.clone())
+        }
+    }
+    p.history = keep_recent_history(move p.history)
+
+    rebuild_alias_trie(mut p)
+}
+
+pub fn Personalization.has_visited(p: Personalization, entry_id: str) -> bool {
+    p.frecency.contains_str(entry_id)
+}
+
+pub fn Personalization.score_of(p: Personalization, entry_id: str, now_ms: i64) -> f64 {
+    if p.frecency.is_empty() {
+        return 1.0
+    }
+    let .Some(rec) = p.frecency.get_view_str(entry_id) else {
+        return 1.0
+    }
+    let now_sec = now_ms.to_f64() / 1000.0
+    frecency_score(rec.anchor, now_sec)
+}
+
+priv fn trim_learned_for_entry(mut p: Personalization, entry_id: str) {
+    let count = 0u64
+    let oldest_idx = 0u64
+    let oldest_ts = std.i64.MAX
+    for i in 0u64..p.learned.len() {
+        if p.learned[i].entry_id == entry_id {
+            if p.learned[i].updated_at_ms < oldest_ts {
+                oldest_ts = p.learned[i].updated_at_ms
+                oldest_idx = i
+            }
+            count += 1u64
+        }
+    }
+    if count > MAX_SEARCH_TERMS_PER_ENTRY {
+        let _ = p.learned.remove(oldest_idx) catch {
+            std.NotFound { .. } => return,
+        }
+    }
+}
+
+pub fn Personalization.record_visit(
+    mut p: Personalization,
+    entry_id: str,
+    folded_query: str,
+    now_ms: i64,
+) -> (FrecencyRecord, Option<LearnedTerm>) {
+    let now_sec = now_ms.to_f64() / 1000.0
+    let prev_anchor = match p.frecency.get_view_str(entry_id) {
+        .Some(rec) => rec.anchor,
+        .None => now_sec,
+    }
+    let next_anchor = frecency_visit(prev_anchor, now_sec)
+    let saved = FrecencyRecord {
+        entry_id: entry_id.clone(),
+        anchor: next_anchor,
+        opened_at_ms: now_ms,
+    }
+    p.frecency.insert(entry_id.clone(), saved.clone())
+
+    let saved_term: Option<LearnedTerm> = .None
+    if folded_query.len() >= 2u64 {
+        let found = for i in 0u64..p.learned.len() {
+            if p.learned[i].term == folded_query && p.learned[i].entry_id == entry_id {
+                p.learned[i].updated_at_ms = now_ms
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            p.learned.push(LearnedTerm {
+                term: folded_query.clone(),
+                entry_id: entry_id.clone(),
+                updated_at_ms: now_ms,
+            })
+            trim_learned_for_entry(mut p, entry_id)
+        }
+        saved_term = .Some(LearnedTerm {
+            term: folded_query.clone(),
+            entry_id: entry_id.clone(),
+            updated_at_ms: now_ms,
+        })
+    }
+    (saved, saved_term)
+}
+
+pub fn Personalization.learned_entry_ids(p: Personalization, folded_query: str, now_ms: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    if folded_query.len() < 2u64 {
+        return out
+    }
+    let cutoff = now_ms - SEARCH_TERM_WINDOW_MS
+    for i in 0u64..p.learned.len() {
+        let lt = p.learned[i]
+        if lt.term == folded_query && (now_ms == 0i64 || lt.updated_at_ms >= cutoff) {
+            out.push(lt.entry_id.clone())
+        }
+    }
+    out
+}
+
+pub fn Personalization.alias_target(p: Personalization, folded_query: str) -> Option<view str> {
+    if folded_query.is_empty() {
+        return .None
+    }
+    p.aliases.get_str(folded_query)
+}
+
+priv fn get_or_default_pref(p: Personalization, entry_id: str) -> EntryPref {
+    match p.prefs.get_view_str(entry_id) {
+        .Some(pref) => pref.to_owned(),
+        .None => EntryPref {
+            entry_id: entry_id.clone(),
+            alias: "",
+            pinned: false,
+            hidden: false,
+        },
+    }
+}
+
+pub fn Personalization.is_pinned(p: Personalization, entry_id: str) -> bool {
+    if p.prefs.is_empty() {
+        return false
+    }
+    match p.prefs.get_view_str(entry_id) {
+        .Some(pref) => pref.pinned,
+        .None => false,
+    }
+}
+
+pub fn Personalization.is_hidden(p: Personalization, entry_id: str) -> bool {
+    if p.prefs.is_empty() {
+        return false
+    }
+    match p.prefs.get_view_str(entry_id) {
+        .Some(pref) => pref.hidden,
+        .None => false,
+    }
+}
+
+priv fn save_pref(mut p: Personalization, move pref: EntryPref, rebuild_trie: bool) -> EntryPref {
+    let out = pref.clone()
+    let key = pref.entry_id.clone()
+    p.prefs.insert(move key, move pref)
+    if rebuild_trie {
+        rebuild_alias_trie(mut p)
+    }
+    out
+}
+
+pub fn Personalization.set_pinned(mut p: Personalization, entry_id: str, pinned: bool) -> EntryPref {
+    let pref = get_or_default_pref(p, entry_id)
+    pref.pinned = pinned
+    save_pref(mut p, move pref, false)
+}
+
+pub fn Personalization.set_hidden(mut p: Personalization, entry_id: str, hidden: bool) -> EntryPref {
+    let pref = get_or_default_pref(p, entry_id)
+    pref.hidden = hidden
+    save_pref(mut p, move pref, true)
+}
+
+pub fn Personalization.set_alias(mut p: Personalization, entry_id: str, alias: str) -> EntryPref {
+    let pref = get_or_default_pref(p, entry_id)
+    pref.alias = fold_query(alias)
+    save_pref(mut p, move pref, true)
+}
+
+pub fn Personalization.unhide_all(mut p: Personalization) -> Vec<EntryPref> {
+    let keys = p.prefs.keys_view()
+    let ids_to_update: Vec<str> = []
+    for i in 0u64..keys.len() {
+        let key = keys[i]
+        if p.prefs.get_view_str(key) is .Some(pref) && pref.hidden {
+            ids_to_update.push(key.clone())
+        }
+    }
+    let restored: Vec<EntryPref> = Vec.with_capacity(ids_to_update.len())
+    for i in 0u64..ids_to_update.len() {
+        let pref = get_or_default_pref(p, ids_to_update[i])
+        pref.hidden = false
+        restored.push(save_pref(mut p, move pref, false))
+    }
+    if !restored.is_empty() {
+        rebuild_alias_trie(mut p)
+    }
+    restored
+}
+
+pub fn Personalization.reset_entry_frecency(mut p: Personalization, entry_id: str) {
+    let _ = p.frecency.remove(entry_id)
+    p.learned.retain { lt => lt.entry_id != entry_id }
+}
+
+pub fn Personalization.clear_all_frecency(mut p: Personalization) {
+    p.frecency.clear()
+    p.learned.clear()
+}
+
+pub fn Personalization.push_history(mut p: Personalization, raw_query: str) -> bool {
+    let trimmed = raw_query.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let n = p.history.len()
+    if n > 0u64 && p.history[n - 1u64] == trimmed {
+        return false
+    }
+    p.history.push(trimmed.clone())
+    p.history = keep_recent_history(move p.history)
+    true
+}
+
+pub fn Personalization.history_len(p: Personalization) -> u64 {
+    p.history.len()
+}
+
+pub fn Personalization.history_get(p: Personalization, index: u64) -> Option<view str> {
+    p.history.get_view(index)
+}

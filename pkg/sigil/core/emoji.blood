@@ -1,0 +1,378 @@
+namespace sigil.core
+
+pub const EMOJI_GRID_COLS: u64 = 8u64
+
+@derive(Copy, Eq, Hash)
+pub enum EmojiCategory {
+    All,
+    Recent,
+    Smileys,
+    Gestures,
+    Objects,
+    Nature,
+    Symbols,
+}
+
+pub fn EmojiCategory.next(c: EmojiCategory) -> EmojiCategory {
+    match c {
+        .All => .Recent,
+        .Recent => .Smileys,
+        .Smileys => .Gestures,
+        .Gestures => .Objects,
+        .Objects => .Nature,
+        .Nature => .Symbols,
+        .Symbols => .All,
+    }
+}
+
+pub fn EmojiCategory.label(c: EmojiCategory) -> str {
+    match c {
+        .All => "ALL",
+        .Recent => "RECENT",
+        .Smileys => "SMILEYS",
+        .Gestures => "GESTURES",
+        .Objects => "OBJECTS",
+        .Nature => "NATURE",
+        .Symbols => "SYMBOLS",
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum SkinTone {
+    Default,
+    Light,
+    MediumLight,
+    Medium,
+    MediumDark,
+    Dark,
+}
+
+pub fn SkinTone.next(t: SkinTone) -> SkinTone {
+    match t {
+        .Default => .Light,
+        .Light => .MediumLight,
+        .MediumLight => .Medium,
+        .Medium => .MediumDark,
+        .MediumDark => .Dark,
+        .Dark => .Default,
+    }
+}
+
+pub fn SkinTone.label(t: SkinTone) -> str {
+    match t {
+        .Default => "DEFAULT",
+        .Light => "LIGHT",
+        .MediumLight => "MED-LIGHT",
+        .Medium => "MEDIUM",
+        .MediumDark => "MED-DARK",
+        .Dark => "DARK",
+    }
+}
+
+pub fn SkinTone.modifier(t: SkinTone) -> str {
+    match t {
+        .Default => "",
+        .Light => "🏻",
+        .MediumLight => "🏼",
+        .Medium => "🏽",
+        .MediumDark => "🏾",
+        .Dark => "🏿",
+    }
+}
+
+pub fn SkinTone.code(t: SkinTone) -> u8 {
+    match t {
+        .Default => 0u8,
+        .Light => 1u8,
+        .MediumLight => 2u8,
+        .Medium => 3u8,
+        .MediumDark => 4u8,
+        .Dark => 5u8,
+    }
+}
+
+pub fn SkinTone.from_code(code: u8) -> SkinTone {
+    match code {
+        1u8 => .Light,
+        2u8 => .MediumLight,
+        3u8 => .Medium,
+        4u8 => .MediumDark,
+        5u8 => .Dark,
+        _ => .Default,
+    }
+}
+
+pub struct EmojiEntry {
+    pub glyph: str
+    pub name: str
+    pub keywords: str
+    pub category: EmojiCategory
+    pub supports_skin_tone: bool
+    pub is_symbol: bool
+}
+
+priv fn em(
+    glyph: str,
+    name: str,
+    keywords: str,
+    category: EmojiCategory,
+) -> EmojiEntry {
+    EmojiEntry {
+        glyph: glyph.clone(),
+        name: name.clone(),
+        keywords: keywords.clone(),
+        category: category,
+        supports_skin_tone: false,
+        is_symbol: false,
+    }
+}
+
+priv fn em_skin(
+    glyph: str,
+    name: str,
+    keywords: str,
+    category: EmojiCategory,
+) -> EmojiEntry {
+    EmojiEntry {
+        glyph: glyph.clone(),
+        name: name.clone(),
+        keywords: keywords.clone(),
+        category: category,
+        supports_skin_tone: true,
+        is_symbol: false,
+    }
+}
+
+priv fn sym(glyph: str, name: str, keywords: str) -> EmojiEntry {
+    EmojiEntry {
+        glyph: glyph.clone(),
+        name: name.clone(),
+        keywords: keywords.clone(),
+        category: .Symbols,
+        supports_skin_tone: false,
+        is_symbol: true,
+    }
+}
+
+pub fn bundled_emoji_entries() -> Vec<EmojiEntry> {
+    [
+        em("😀", "grinning face", "happy smile grin", .Smileys),
+        em("😁", "beaming face", "smile grin eyes", .Smileys),
+        em("😂", "tears of joy", "laugh lol funny cry", .Smileys),
+        em("🤣", "rolling laughing", "rofl lol funny", .Smileys),
+        em("😊", "smiling face", "blush happy warm", .Smileys),
+        em("😍", "heart eyes", "love crush adore", .Smileys),
+        em("😎", "sunglasses", "cool chill shades", .Smileys),
+        em("🤔", "thinking face", "hmm wonder ponder", .Smileys),
+        em("🤨", "raised eyebrow", "skeptic doubt suspect", .Smileys),
+        em("😐", "neutral face", "meh blank", .Smileys),
+        em("🙄", "rolling eyes", "annoyed whatever", .Smileys),
+        em("😴", "sleeping face", "zzz tired rest", .Smileys),
+        em("🤯", "exploding head", "mind blown shock", .Smileys),
+        em("🥳", "partying face", "celebrate birthday hooray", .Smileys),
+        em("😭", "loudly crying", "sad tears sob", .Smileys),
+        em("😤", "steam from nose", "frustrated proud", .Smileys),
+        em("😡", "enraged face", "angry mad fury", .Smileys),
+        em("💀", "skull", "dead rip lol", .Smileys),
+        em("👻", "ghost", "boo spooky", .Smileys),
+        em("🤖", "robot", "bot ai machine", .Smileys),
+
+        em_skin("👍", "thumbs up", "ok yes approve like", .Gestures),
+        em_skin("👎", "thumbs down", "no dislike reject", .Gestures),
+        em_skin("👋", "waving hand", "hello hi bye", .Gestures),
+        em_skin("🙏", "folded hands", "please thanks pray", .Gestures),
+        em_skin("👏", "clapping hands", "bravo applause", .Gestures),
+        em_skin("🙌", "raising hands", "hooray celebrate", .Gestures),
+        em_skin("👌", "ok hand", "perfect nice", .Gestures),
+        em_skin("✌️", "victory hand", "peace two", .Gestures),
+        em_skin("🤞", "crossed fingers", "luck hope", .Gestures),
+        em_skin("🤘", "sign of horns", "rock metal", .Gestures),
+        em_skin("👉", "pointing right", "point next arrow", .Gestures),
+        em_skin("👈", "pointing left", "point back arrow", .Gestures),
+        em_skin("👆", "pointing up", "point above arrow", .Gestures),
+        em_skin("👇", "pointing down", "point below arrow", .Gestures),
+        em_skin("💪", "flexed biceps", "strong muscle power", .Gestures),
+        em_skin("✍️", "writing hand", "write note sign", .Gestures),
+
+        em("🔥", "fire", "hot lit flame blood", .Objects),
+        em("⚡", "high voltage", "lightning fast bolt zap", .Objects),
+        em("🚀", "rocket", "launch ship deploy fast", .Objects),
+        em("🎯", "bullseye", "target goal aim", .Objects),
+        em("💡", "light bulb", "idea tip hint", .Objects),
+        em("🔧", "wrench", "tool fix setting", .Objects),
+        em("🛠️", "hammer and wrench", "build tools dev", .Objects),
+        em("⚙️", "gear", "settings config system", .Objects),
+        em("🔒", "locked", "secure private lock", .Objects),
+        em("🔑", "key", "password secret auth", .Objects),
+        em("📦", "package", "box build bundle crate", .Objects),
+        em("📁", "file folder", "directory path", .Objects),
+        em("📝", "memo", "note edit write", .Objects),
+        em("📌", "pushpin", "pin save bookmark", .Objects),
+        em("🔍", "magnifying glass", "search find lookup", .Objects),
+        em("💻", "laptop", "mac computer code", .Objects),
+        em("⌨️", "keyboard", "type shortcut keys", .Objects),
+        em("🐛", "bug", "issue debug error", .Objects),
+        em("🧪", "test tube", "test experiment lab", .Objects),
+        em("🎉", "party popper", "celebrate tada launch", .Objects),
+        em("🏆", "trophy", "win award champion", .Objects),
+        em("❤️", "red heart", "love crimson blood", .Objects),
+        em("🩸", "drop of blood", "blood crimson sigil", .Objects),
+        em("🖤", "black heart", "obsidian dark", .Objects),
+
+        em("🌙", "crescent moon", "night dark sleep", .Nature),
+        em("☀️", "sun", "light day bright", .Nature),
+        em("⭐", "star", "favorite rate", .Nature),
+        em("✨", "sparkles", "magic clean shine", .Nature),
+        em("🌊", "water wave", "ocean sea flow", .Nature),
+        em("❄️", "snowflake", "cold ice freeze", .Nature),
+        em("🌧️", "cloud with rain", "weather storm", .Nature),
+        em("🌲", "evergreen tree", "forest nature pine", .Nature),
+        em("🍀", "four leaf clover", "luck green", .Nature),
+        em("☕", "hot beverage", "coffee tea break", .Nature),
+        em("🍕", "pizza", "food slice", .Nature),
+        em("🍺", "beer mug", "drink cheers", .Nature),
+
+        sym("⌘", "command key", "cmd apple macos modifier"),
+        sym("⌥", "option key", "opt alt macos modifier"),
+        sym("⇧", "shift key", "shift uppercase macos modifier"),
+        sym("⌃", "control key", "ctrl macos modifier"),
+        sym("⏎", "return key", "enter newline submit"),
+        sym("⌫", "delete key", "backspace erase"),
+        sym("⇥", "tab key", "indent next"),
+        sym("⎋", "escape key", "esc cancel exit"),
+        sym("→", "right arrow", "arrow next forward to"),
+        sym("←", "left arrow", "arrow back prev from"),
+        sym("↑", "up arrow", "arrow north above"),
+        sym("↓", "down arrow", "arrow south below"),
+        sym("↔", "left right arrow", "arrow both swap"),
+        sym("⇒", "rightwards double arrow", "arrow implies fat"),
+        sym("✓", "check mark", "done ok pass tick"),
+        sym("✗", "ballot x", "cross fail no close"),
+        sym("×", "multiplication sign", "times multiply cross"),
+        sym("÷", "division sign", "divide slash"),
+        sym("±", "plus-minus", "tolerance error range"),
+        sym("≠", "not equal", "inequality diff"),
+        sym("≤", "less than or equal", "lte compare"),
+        sym("≥", "greater than or equal", "gte compare"),
+        sym("≈", "almost equal", "approx roughly"),
+        sym("∞", "infinity", "forever loop math"),
+        sym("°", "degree sign", "temp angle celsius"),
+        sym("µ", "micro sign", "mu micron us"),
+        sym("π", "pi", "math circle ratio"),
+        sym("λ", "lambda", "function anonymous"),
+        sym("Δ", "delta", "change diff triangle"),
+        sym("Σ", "sigma", "sum total math"),
+        sym("Ω", "omega", "ohm resistance end"),
+        sym("§", "section sign", "legal paragraph"),
+        sym("•", "bullet", "dot list item"),
+        sym("…", "ellipsis", "more dots truncate"),
+        sym("©", "copyright", "legal copy"),
+        sym("®", "registered", "trademark legal"),
+        sym("™", "trademark", "brand legal"),
+        sym("€", "euro", "currency eur money"),
+        sym("£", "pound", "currency gbp money"),
+        sym("¥", "yen", "currency jpy cny money"),
+        sym("★", "black star", "star rating favorite"),
+        sym("◆", "black diamond", "diamond gem shape"),
+        sym("■", "black square", "square block pixel"),
+        sym("▲", "black up triangle", "triangle up sort"),
+        sym("▼", "black down triangle", "triangle down sort"),
+    ]
+}
+
+priv fn strip_variation_selector(s: str) -> str {
+    std.text.strip_suffix(s, "️") catch {
+        NotFound { .. } => s.clone(),
+    }
+}
+
+pub fn apply_skin_tone(glyph: str, supports_skin_tone: bool, tone: SkinTone) -> str {
+    if !supports_skin_tone || tone is .Default {
+        return glyph.clone()
+    }
+    let out = strip_variation_selector(glyph)
+    out.push(tone.modifier())
+    out
+}
+
+priv fn matches_emoji_category(entry: EmojiEntry, recents: [str], category: EmojiCategory) -> bool {
+    match category {
+        .All => true,
+        .Recent => {
+            for r in recents {
+                if r == entry.glyph {
+                    return true
+                }
+            }
+            false
+        }
+        .Smileys => entry.category is .Smileys,
+        .Gestures => entry.category is .Gestures,
+        .Objects => entry.category is .Objects,
+        .Nature => entry.category is .Nature,
+        .Symbols => entry.category is .Symbols,
+    }
+}
+
+priv fn contains_index(xs: [u64], value: u64) -> bool {
+    for x in xs {
+        if x == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn search_emoji(
+    entries: [EmojiEntry],
+    recents: [str],
+    query: str,
+    category: EmojiCategory,
+) -> Vec<u64> {
+    let q = fold_query(query)
+    if q.is_empty() {
+        let out: Vec<u64> = []
+        if category is .All || category is .Recent {
+            for r in recents {
+                for i in 0u64..entries.len() {
+                    if entries[i].glyph == r
+                        && matches_emoji_category(entries[i], recents, category)
+                        && !contains_index(out.view_of(), i)
+                    {
+                        out.push(i)
+                        break
+                    }
+                }
+            }
+        }
+        if !(category is .Recent) {
+            for i in 0u64..entries.len() {
+                if matches_emoji_category(entries[i], recents, category)
+                    && !contains_index(out.view_of(), i)
+                {
+                    out.push(i)
+                }
+            }
+        }
+        return out
+    }
+
+    let prefix_hits: Vec<u64> = []
+    let sub_hits: Vec<u64> = []
+    let raw_trimmed = query.trim()
+    for i in 0u64..entries.len() {
+        let e = entries[i]
+        if !matches_emoji_category(e, recents, category) {
+            continue
+        }
+        if e.name.starts_with(q) || e.keywords.starts_with(q) || e.glyph == raw_trimmed {
+            prefix_hits.push(i)
+        } else if e.name.contains(q) || e.keywords.contains(q) {
+            sub_hits.push(i)
+        }
+    }
+    for idx in sub_hits {
+        prefix_hits.push(idx)
+    }
+    prefix_hits
+}

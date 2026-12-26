@@ -1,0 +1,46 @@
+namespace sigil.core
+
+@budget(max_heap_allocs: 0)
+priv fn frecency_roundtrip_zero_alloc(anchor_sec: f64, now_sec: f64) -> f64 {
+    let next = frecency_visit(anchor_sec, now_sec)
+    frecency_score(next, now_sec)
+}
+
+test "frecency follows 10-day half-life and +100 visit bonus" {
+    let now = 1_700_000_000.0
+    assert frecency_score(now, now) == 1.0
+
+    let after_one = frecency_visit(now, now)
+    let score_now = frecency_score(after_one, now)
+    assert score_now > 100.9 && score_now < 101.1
+
+    let ten_days_later = now + 10.0 * FRECENCY_DAY_SEC
+    let score_decayed = frecency_score(after_one, ten_days_later)
+    assert score_decayed > 50.0 && score_decayed < 51.0
+
+    let after_two = frecency_visit(after_one, now)
+    let score_two = frecency_score(after_two, now)
+    assert score_two > 200.9 && score_two < 201.1
+
+    let zero_alloc = frecency_roundtrip_zero_alloc(now, now)
+    assert zero_alloc > 100.0
+}
+
+test "frecency guards NaN and extreme values" {
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    assert frecency_score(nan, 1000.0) == 1.0
+    assert frecency_score(1000.0, nan) == 1.0
+    assert frecency_score(inf, 1000.0) == 1.0
+    assert frecency_score(-inf, 1000.0) == 1.0
+    assert std.f64.is_finite(frecency_score(1.0e20, 0.0))
+    assert std.f64.is_finite(frecency_visit(nan, 1000.0))
+}
+
+test "url_encode and format_search_url percent-encode safely" {
+    assert url_encode("hello world") == "hello%20world"
+    assert url_encode("a-b_c.d~e") == "a-b_c.d~e"
+    assert url_encode("c++ & rust?=") == "c%2B%2B%20%26%20rust%3F%3D"
+    assert format_search_url("https://duckduckgo.com/?q={query}", "blood lang!")
+        == "https://duckduckgo.com/?q=blood%20lang%21"
+}

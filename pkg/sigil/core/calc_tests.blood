@@ -1,0 +1,150 @@
+namespace sigil.core
+
+priv fn sample_calc_ctx() -> CalcContext {
+    CalcContext {
+        now_unix_secs: 1_798_200_000i64,
+        local_offset_secs: 3600i32,
+        zones: [
+            TzRule { iana: "Asia/Tokyo", offset_secs: 32_400i32, abbrev: "JST" },
+            TzRule { iana: "America/New_York", offset_secs: -18_000i32, abbrev: "EST" },
+            TzRule { iana: "Europe/London", offset_secs: 0i32, abbrev: "GMT" },
+            TzRule { iana: "Europe/Berlin", offset_secs: 3_600i32, abbrev: "CET" },
+        ],
+        currency: CurrencyTable.default_fallback(),
+    }
+}
+
+test "calc evaluates exact decimals, fractions, percentages, and refuses bare numbers" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("1", ctx).is_none()
+    assert evaluate_query("42", ctx).is_none()
+    assert evaluate_query("1Password", ctx).is_none()
+    assert evaluate_query("Safari", ctx).is_none()
+
+    let dec = evaluate_query("0.1 + 0.2", ctx)
+    assert dec is .Some(r) && r.answer == "0.3" && r.category is .Decimal
+
+    let half = evaluate_query("1/3 + 1/6", ctx)
+    assert half is .Some(r) && r.answer == "0.5" && r.detail == "EXACT 1/2"
+
+    let non_term = evaluate_query("1/3", ctx)
+    assert non_term is .Some(r) && r.answer == "1/3" && r.category is .Fraction
+
+    let pct_of = evaluate_query("15% of 240", ctx)
+    assert pct_of is .Some(r) && r.answer == "36"
+
+    let pct_add = evaluate_query("150 + 20%", ctx)
+    assert pct_add is .Some(r) && r.answer == "180"
+
+    let div_zero = evaluate_query("10 / 0", ctx)
+    assert div_zero.is_none()
+}
+
+test "calc evaluates exact unit conversions across dimensions" {
+    let ctx = sample_calc_ctx()
+    let km = evaluate_query("100 km in mi", ctx)
+    assert km is .Some(r) && r.category is .Unit && r.answer.starts_with("62.137119")
+
+    let temp = evaluate_query("100 c in f", ctx)
+    assert temp is .Some(r) && r.answer == "212 °F"
+
+    let temp_rev = evaluate_query("32 f in c", ctx)
+    assert temp_rev is .Some(r) && r.answer == "0 °C"
+
+    let data = evaluate_query("1 gib in mib", ctx)
+    assert data is .Some(r) && r.answer == "1024 MiB"
+
+    let bad_dim = evaluate_query("10 km in kg", ctx)
+    assert bad_dim.is_none()
+}
+
+test "calc evaluates trig in deg and rad and guards domain errors" {
+    let ctx = sample_calc_ctx()
+    let s30 = evaluate_query("sin(30 deg)", ctx)
+    assert s30 is .Some(r) && r.answer == "0.5" && r.category is .Trig
+
+    let c90 = evaluate_query("cos(90 deg)", ctx)
+    assert c90 is .Some(r) && r.answer == "0"
+
+    let sq = evaluate_query("sqrt(144)", ctx)
+    assert sq is .Some(r) && r.answer == "12"
+
+    assert evaluate_query("sqrt(-1)", ctx).is_none()
+    assert evaluate_query("ln(0)", ctx).is_none()
+}
+
+test "calc evaluates checked date math and timezone conversions" {
+    let ctx = sample_calc_ctx()
+    let add_d = evaluate_query("2026-12-25 + 10 days", ctx)
+    assert add_d is .Some(r) && r.copy_value == "2027-01-04" && r.category is .Date
+
+    let between = evaluate_query("days between 2026-01-01 and 2026-01-31", ctx)
+    assert between is .Some(r) && r.answer == "30 days"
+
+    let tz = evaluate_query("3pm tokyo in nyc", ctx)
+    assert tz is .Some(r) && r.answer == "01:00 EST" && r.category is .Timezone
+
+    let needed = extract_tz_names_needed("3pm tokyo in nyc")
+    assert needed.len() == 2u64
+    assert needed[0u64] == "Asia/Tokyo" && needed[1u64] == "America/New_York"
+}
+
+test "calc supports x/X/×/÷ multiplication and division operators" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("1x1", ctx) is .Some(r) && r.answer == "1"
+    assert evaluate_query("1920x1080", ctx) is .Some(r) && r.answer == "2073600"
+    assert evaluate_query("2 x 3", ctx) is .Some(r) && r.answer == "6"
+    assert evaluate_query("4 × 5", ctx) is .Some(r) && r.answer == "20"
+    assert evaluate_query("100 ÷ 4", ctx) is .Some(r) && r.answer == "25"
+    assert evaluate_query("(2+3)x4", ctx) is .Some(r) && r.answer == "20"
+    assert evaluate_query("x", ctx).is_none()
+    assert evaluate_query("max", ctx).is_none()
+}
+
+test "calc supports attached units, arrows, degree symbol, and speed" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("100km in mi", ctx) is .Some(r) && r.answer.starts_with("62.137119")
+    assert evaluate_query("5ft to cm", ctx) is .Some(r) && r.answer == "152.4 cm"
+    assert evaluate_query("72f -> c", ctx) is .Some(r) && r.answer.starts_with("22.222222")
+    assert evaluate_query("100°c in °f", ctx) is .Some(r) && r.answer == "212 °F"
+    assert evaluate_query("100 kph in mph", ctx) is .Some(r) && r.answer.starts_with("62.137119")
+}
+
+test "calc supports hex/bin/oct literals and base conversions" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("255 in hex", ctx) is .Some(r) && r.answer == "0xFF"
+    assert evaluate_query("0xff in dec", ctx) is .Some(r) && r.answer == "255"
+    assert evaluate_query("0xff + 1", ctx) is .Some(r) && r.answer == "256"
+    assert evaluate_query("42 in bin", ctx) is .Some(r) && r.answer == "0b101010"
+    assert evaluate_query("0o755 in dec", ctx) is .Some(r) && r.answer == "493"
+    assert evaluate_query("64 to oct", ctx) is .Some(r) && r.answer == "0o100"
+}
+
+test "calc supports exact currency conversions, symbols, and Frankfurter JSON parsing" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("100 usd in eur", ctx) is .Some(r) && r.category is .Currency && r.answer == "92.59 EUR"
+    assert evaluate_query("100usd in eur", ctx) is .Some(r) && r.answer == "92.59 EUR"
+    assert evaluate_query("$100 in eur", ctx) is .Some(r) && r.answer == "92.59 EUR"
+    assert evaluate_query("€50 to usd", ctx) is .Some(r) && r.answer == "54.00 USD"
+    assert evaluate_query("£25 -> jpy", ctx) is .Some(r) && r.answer == "4881 JPY"
+    assert evaluate_query("¥10000 in usd", ctx) is .Some(r) && r.answer == "65.85 USD"
+    assert evaluate_query("100 + 50 usd in eur", ctx) is .Some(r) && r.answer == "138.89 EUR"
+    assert evaluate_query("100 eur in eur", ctx) is .Some(r) && r.answer == "100.00 EUR"
+
+    assert evaluate_query("10 pounds in kg", ctx) is .Some(r) && r.category is .Unit && r.answer.ends_with("kg")
+
+    let sample_json = "{\"amount\":1.0,\"base\":\"EUR\",\"date\":\"2026-12-24\",\"rates\":{\"USD\":1.1,\"GBP\":0.85,\"JPY\":165}}"
+    let parsed = parse_frankfurter_rates(sample_json)
+    assert parsed is .Some(table) && table.rates_date == "2026-12-24" && table.rates.len() == 4u64
+    assert parse_frankfurter_rates("not json").is_none()
+    assert parse_frankfurter_rates("{}").is_none()
+}
+
+test "calc guards i64 overflow, spaced inch conversions, and modulo after plus" {
+    let ctx = sample_calc_ctx()
+    assert evaluate_query("-9223372036854775808 in hex", ctx) is .Some(r) && r.answer == "-0x8000000000000000"
+    assert evaluate_query("2026-12-25 + 999999999999999999 years", ctx).is_none()
+    assert evaluate_query("10 in to cm", ctx) is .Some(r) && r.category is .Unit && r.answer == "25.4 cm"
+    assert evaluate_query("100 + 50%3", ctx) is .Some(r) && r.answer == "102"
+    assert evaluate_query("100 + 50% * 2", ctx) is .Some(r) && r.answer == "101"
+}

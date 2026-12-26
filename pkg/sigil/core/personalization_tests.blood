@@ -1,0 +1,107 @@
+namespace sigil.core
+
+priv fn demo_catalog() -> Catalog {
+    let items: Vec<CatalogItem> = [
+        CatalogItem.application("Safari", "/System/Applications/Safari.app", "com.apple.Safari"),
+        CatalogItem.application("Firefox", "/Applications/Firefox.app", "org.mozilla.firefox"),
+        CatalogItem.application("Terminal", "/System/Applications/Utilities/Terminal.app", "com.apple.Terminal"),
+        CatalogItem.application("Finder", "/System/Library/CoreServices/Finder.app", "com.apple.finder"),
+    ]
+    let builtins = builtin_items()
+    for b in move builtins {
+        items.push(move b)
+    }
+    Catalog.from_items(move items)
+}
+
+test "radix alias resolution promotes web fallback and custom aliases" {
+    let cat = demo_catalog()
+    let pers = Personalization.new()
+    pers.sync_catalog_defaults(cat)
+    let eng = SearchEngine.new()
+
+    assert pers.alias_target("ddg") is .Some(t) && t == "web:duckduckgo"
+    let ddg = eng.search_ranked(cat, pers, .All, "ddg", 1_000_000i64)
+    assert ddg.hits.len() >= 1u64
+    assert cat.get_view(ddg.hits[0u64].entry_index) is .Some(it) && it.id == "web:duckduckgo"
+
+    let _ = pers.set_alias("app:org.mozilla.firefox", "fx")
+    let fx = eng.search_ranked(cat, pers, .All, "fx", 1_000_000i64)
+    assert fx.hits.len() >= 1u64
+    assert cat.get_view(fx.hits[0u64].entry_index) is .Some(it) && it.id == "app:org.mozilla.firefox"
+}
+
+test "learned search term promotes entry and expires after 17 days" {
+    let cat = demo_catalog()
+    let pers = Personalization.new()
+    let eng = SearchEngine.new()
+    let t0 = 1_700_000_000_000i64
+
+    let _ = pers.record_visit("app:org.mozilla.firefox", "ff", t0)
+    let promoted = eng.search_ranked(cat, pers, .All, "ff", t0 + 1_000i64)
+    assert promoted.hits.len() >= 1u64
+    assert cat.get_view(promoted.hits[0u64].entry_index) is .Some(it) && it.id == "app:org.mozilla.firefox"
+
+    let expired_ms = t0 + SEARCH_TERM_WINDOW_MS + 10_000i64
+    assert pers.learned_entry_ids("ff", expired_ms).is_empty()
+}
+
+test "sections group favorites, suggestions, commands, applications, and respect scope and hidden" {
+    let cat = demo_catalog()
+    let pers = Personalization.new()
+    pers.sync_catalog_defaults(cat)
+    let eng = SearchEngine.new()
+    let now_ms = 1_700_000_000_000i64
+
+    let _ = pers.set_pinned("app:com.apple.Terminal", true)
+    let _ = pers.record_visit("app:com.apple.Safari", "saf", now_ms)
+    let _ = pers.set_hidden("app:com.apple.finder", true)
+
+    let out = eng.search_ranked(cat, pers, .All, "", now_ms)
+    let saw_fav = false
+    let saw_sug = false
+    let saw_cmd = false
+    let saw_app = false
+    for i in 0u64..out.rows.len() {
+        if out.rows[i] is .SectionHeader { kind, .. } {
+            match kind {
+                .Favorites => saw_fav = true,
+                .Suggestions => saw_sug = true,
+                .Commands => saw_cmd = true,
+                .Applications => saw_app = true,
+                .Results | .WebFallbacks => {}
+            }
+        }
+    }
+    assert saw_fav && saw_sug && !saw_cmd && saw_app
+
+    for i in 0u64..out.hits.len() {
+        assert !(cat.get_view(out.hits[i].entry_index) is .Some(it) && it.id == "app:com.apple.finder")
+    }
+
+    let apps_only = eng.search_ranked(cat, pers, .Applications, "", now_ms)
+    for i in 0u64..apps_only.hits.len() {
+        assert cat.get_view(apps_only.hits[i].entry_index) is .Some(it) && it.kind is .Application
+    }
+
+    let cmds_only = eng.search_ranked(cat, pers, .Commands, "", now_ms)
+    let saw_cmds_scope_hdr = false
+    for i in 0u64..cmds_only.rows.len() {
+        if cmds_only.rows[i] is .SectionHeader { kind: .Commands, .. } {
+            saw_cmds_scope_hdr = true
+        }
+    }
+    assert saw_cmds_scope_hdr
+    for i in 0u64..cmds_only.hits.len() {
+        assert cat.get_view(cmds_only.hits[i].entry_index) is .Some(it) && !(it.kind is .Application)
+    }
+
+    let q_out = eng.search_ranked(cat, pers, .All, "safari", now_ms)
+    let saw_wf = false
+    for i in 0u64..q_out.rows.len() {
+        if q_out.rows[i] is .SectionHeader { kind: .WebFallbacks, .. } {
+            saw_wf = true
+        }
+    }
+    assert saw_wf
+}

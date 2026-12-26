@@ -1,0 +1,111 @@
+namespace sigil.core
+
+priv fn sample_apps() -> Vec<CatalogItem> {
+    [
+        CatalogItem.application("Safari", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app", "com.apple.Safari"),
+        CatalogItem.application("Terminal", "/System/Applications/Utilities/Terminal.app", "com.apple.Terminal"),
+        CatalogItem.application("Visual Studio Code", "/Applications/Visual Studio Code.app", "com.microsoft.VSCode"),
+        CatalogItem.application("Google Chrome", "/Applications/Google Chrome.app", "com.google.Chrome"),
+        CatalogItem.application("Finder", "/System/Library/CoreServices/Finder.app", "com.apple.finder"),
+        CatalogItem.application("Café Notes", "/Applications/Cafe Notes.app", "dev.sigil.cafenotes"),
+        CatalogItem.application("Straße", "/Applications/Strasse.app", "dev.sigil.strasse"),
+        CatalogItem.application("Æther", "/Applications/Aether.app", "dev.sigil.aether"),
+        CatalogItem.application("Øresund", "/Applications/Oresund.app", "dev.sigil.oresund"),
+    ]
+}
+
+priv fn search_default(mut engine: SearchEngine, catalog: Catalog, query: str) -> Vec<SearchHit> {
+    let pers = Personalization.new()
+    engine.search_ranked(catalog, pers, .All, query, 0i64).hits
+}
+
+test "transliterate folds diacritics, ligatures, and ASCII fast path" {
+    assert transliterate("hello") == "hello"
+    assert transliterate("Safari") == "safari"
+    assert transliterate("Café") == "cafe"
+    assert transliterate("Straße") == "strasse"
+    assert transliterate("Æther") == "aether"
+    assert transliterate("Øresund") == "oresund"
+    assert fold_query("  Visual Studio  ") == "visual studio"
+}
+
+test "search ranks exact above prefix and fuzzy and handles camelCase and diacritics" {
+    let catalog = Catalog.from_items(sample_apps())
+    let engine = SearchEngine.new()
+
+    let exact = search_default(mut engine, catalog, "safari")
+    assert exact.len() >= 1u64
+    assert exact[0u64].tier == TIER_EXACT
+    assert catalog.get_view(exact[0u64].entry_index) is .Some(it) && it.title == "Safari"
+    assert exact[0u64].match_indices.len() == 6u64
+
+    let camel = search_default(mut engine, catalog, "vsc")
+    assert camel.len() >= 1u64
+    assert catalog.get_view(camel[0u64].entry_index) is .Some(it) && it.title == "Visual Studio Code"
+
+    let cafe = search_default(mut engine, catalog, "cafe")
+    assert cafe.len() >= 1u64
+    assert cafe[0u64].tier == TIER_MATCH
+    assert catalog.get_view(cafe[0u64].entry_index) is .Some(it) && it.title == "Café Notes"
+
+    let cafe_n = search_default(mut engine, catalog, "cafe n")
+    assert cafe_n.len() >= 1u64 && cafe_n[0u64].tier == TIER_MATCH
+    assert catalog.get_view(cafe_n[0u64].entry_index) is .Some(it) && it.title == "Café Notes"
+
+    let strass = search_default(mut engine, catalog, "strass")
+    assert strass.len() >= 1u64 && strass[0u64].tier == TIER_MATCH
+    assert catalog.get_view(strass[0u64].entry_index) is .Some(it) && it.title == "Straße"
+
+    let aeth = search_default(mut engine, catalog, "aeth")
+    assert aeth.len() >= 1u64 && aeth[0u64].tier == TIER_MATCH
+    assert catalog.get_view(aeth[0u64].entry_index) is .Some(it) && it.title == "Æther"
+
+    let ores = search_default(mut engine, catalog, "ores")
+    assert ores.len() >= 1u64 && ores[0u64].tier == TIER_MATCH
+    assert catalog.get_view(ores[0u64].entry_index) is .Some(it) && it.title == "Øresund"
+}
+
+test "search falls back to 1-edit Damerau-Levenshtein typos" {
+    assert damerau_within_one("safrai", "safari")
+    assert damerau_within_one("temrinal", "terminal")
+    assert damerau_within_one("chromr", "chrome")
+    assert !damerau_within_one("xyz", "safari")
+
+    let catalog = Catalog.from_items(sample_apps())
+    let engine = SearchEngine.new()
+
+    let safrai = search_default(mut engine, catalog, "safrai")
+    assert safrai.len() >= 1u64
+    assert safrai[0u64].tier == TIER_TYPO
+    assert catalog.get_view(safrai[0u64].entry_index) is .Some(it) && it.title == "Safari"
+
+    let temrinal = search_default(mut engine, catalog, "temrinal")
+    assert temrinal.len() >= 1u64
+    assert temrinal[0u64].tier == TIER_TYPO
+    assert catalog.get_view(temrinal[0u64].entry_index) is .Some(it) && it.title == "Terminal"
+
+    let chromr = search_default(mut engine, catalog, "chromr")
+    assert chromr.len() >= 1u64
+    assert chromr[0u64].tier == TIER_TYPO
+    assert catalog.get_view(chromr[0u64].entry_index) is .Some(it) && it.title == "Google Chrome"
+}
+
+test "search gates bundle_id channel on literal period" {
+    let catalog = Catalog.from_items(sample_apps())
+    let engine = SearchEngine.new()
+
+    let dotted = search_default(mut engine, catalog, "com.apple")
+    assert dotted.len() >= 2u64
+
+    let plain = search_default(mut engine, catalog, "microsoft")
+    assert plain.is_empty()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn typo_check_zero_alloc(a: str, b: str) -> bool {
+    damerau_within_one(a, b)
+}
+
+test "damerau_within_one allocates zero bytes" {
+    assert typo_check_zero_alloc("safrai", "safari")
+}

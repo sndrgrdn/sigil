@@ -1,0 +1,13 @@
+Package {
+    name: "sigil.core"
+    caps: []
+    deps: [
+        Dep { name: "fuzzy", source: .Blood },
+        Dep { name: "trie", source: .Blood },
+        Dep { name: "decimal", source: .Blood },
+        Dep { name: "rational", source: .Blood },
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood },
+    ]
+}

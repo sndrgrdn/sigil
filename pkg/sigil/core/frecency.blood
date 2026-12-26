@@ -1,0 +1,62 @@
+namespace sigil.core
+
+pub const FRECENCY_DAY_SEC: f64 = 86400.0
+pub const FRECENCY_LAMBDA: f64 = 0.06931471805599453
+pub const FRECENCY_EXP_GUARD: f64 = 709.78
+pub const FRECENCY_VISIT_BONUS: f64 = 100.0
+pub const SEARCH_TERM_WINDOW_MS: i64 = 1_468_800_000i64
+pub const MAX_SEARCH_TERMS_PER_ENTRY: u64 = 20u64
+
+/// Computes decayed frecency score using a 10-day half-life formula.
+pub fn frecency_score(anchor_sec: f64, now_sec: f64) -> f64 {
+    if !std.f64.is_finite(anchor_sec) || !std.f64.is_finite(now_sec) {
+        return 1.0
+    }
+    let exponent = FRECENCY_LAMBDA * (anchor_sec - now_sec) / FRECENCY_DAY_SEC
+    if !std.f64.is_finite(exponent) {
+        return 1.0
+    }
+    let clamped = std.f64.clamp(exponent, -FRECENCY_EXP_GUARD, FRECENCY_EXP_GUARD)
+    let score = std.f64.exp(clamped)
+    if !std.f64.is_finite(score) || score < 1.0 {
+        1.0
+    } else {
+        score
+    }
+}
+
+/// Advances a frecency anchor after one launch/open at `now_sec`.
+pub fn frecency_visit(anchor_sec: f64, now_sec: f64) -> f64 {
+    if !std.f64.is_finite(now_sec) {
+        return 0.0
+    }
+    let base_anchor = if !std.f64.is_finite(anchor_sec) || anchor_sec < now_sec {
+        now_sec
+    } else {
+        anchor_sec
+    }
+    let current = frecency_score(base_anchor, now_sec)
+    let boosted = current + FRECENCY_VISIT_BONUS
+    if !std.f64.is_finite(boosted) || boosted <= 1.0 {
+        return now_sec
+    }
+    let next = now_sec + FRECENCY_DAY_SEC * std.f64.ln(boosted) / FRECENCY_LAMBDA
+    if std.f64.is_finite(next) { next } else { now_sec }
+}
+
+/// Percent-encodes UTF-8 bytes according to RFC 3986 unreserved characters.
+pub fn url_encode(raw: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, raw, .Component)
+    out
+}
+
+/// Substitutes `{query}` in `template` with the URL-encoded `query`.
+pub fn format_search_url(template: str, query: str) -> str {
+    let encoded = url_encode(query)
+    if template.contains("{query}") {
+        template.replace("{query}", encoded)
+    } else {
+        "$template$encoded"
+    }
+}

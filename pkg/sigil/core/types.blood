@@ -1,0 +1,379 @@
+namespace sigil.core
+
+pub const DEFAULT_VERTICAL_POSITION: f32 = 0.28
+pub const MIN_VERTICAL_POSITION: f32 = 0.08
+pub const MAX_VERTICAL_POSITION: f32 = 0.72
+
+pub fn clamp_vertical_position(pos: f32) -> f32 {
+    if std.f32.is_nan(pos) || !std.f32.is_finite(pos) {
+        return DEFAULT_VERTICAL_POSITION
+    }
+    if pos < MIN_VERTICAL_POSITION {
+        MIN_VERTICAL_POSITION
+    } else if pos > MAX_VERTICAL_POSITION {
+        MAX_VERTICAL_POSITION
+    } else {
+        pos
+    }
+}
+
+@derive(Copy, Eq)
+pub enum EntryKind {
+    Application,
+    SystemAction,
+    BuiltinCommand,
+    WebFallback,
+}
+
+@derive(Copy, Eq, Hash)
+pub enum SystemActionId {
+    ToggleDarkMode,
+    LockScreen,
+    Sleep,
+    EmptyTrash,
+    VolumeUp,
+    VolumeDown,
+    ToggleMute,
+    AudioOutput,
+    OpenBluetooth,
+    OpenWifi,
+    OpenSystemSettings,
+    OpenSoundSettings,
+    OpenDisplaySettings,
+    OpenKeyboardSettings,
+    OpenPrivacySettings,
+}
+
+pub fn SystemActionId.code(a: SystemActionId) -> u32 {
+    match a {
+        .ToggleDarkMode => 0u32,
+        .LockScreen => 1u32,
+        .Sleep => 2u32,
+        .EmptyTrash => 3u32,
+        .VolumeUp => 4u32,
+        .VolumeDown => 5u32,
+        .ToggleMute => 6u32,
+        .AudioOutput => 7u32,
+        .OpenBluetooth => 8u32,
+        .OpenWifi => 9u32,
+        .OpenSystemSettings => 10u32,
+        .OpenSoundSettings => 11u32,
+        .OpenDisplaySettings => 12u32,
+        .OpenKeyboardSettings => 13u32,
+        .OpenPrivacySettings => 14u32,
+    }
+}
+
+@derive(Copy, Eq, Hash)
+pub enum CalcCategory {
+    Decimal,
+    Fraction,
+    Unit,
+    Trig,
+    Date,
+    Timezone,
+    Currency,
+}
+
+pub struct CurrencyRate {
+    pub code: str
+    pub per_eur: str
+}
+
+pub struct CurrencyTable {
+    pub rates_date: str
+    pub rates: Vec<CurrencyRate>
+}
+
+pub fn CurrencyTable.default_fallback() -> CurrencyTable {
+    CurrencyTable {
+        rates_date: "FALLBACK",
+        rates: [
+            CurrencyRate { code: "EUR", per_eur: "1" },
+            CurrencyRate { code: "USD", per_eur: "1.08" },
+            CurrencyRate { code: "GBP", per_eur: "0.84" },
+            CurrencyRate { code: "JPY", per_eur: "164.0" },
+            CurrencyRate { code: "CHF", per_eur: "0.94" },
+            CurrencyRate { code: "CAD", per_eur: "1.52" },
+            CurrencyRate { code: "AUD", per_eur: "1.68" },
+            CurrencyRate { code: "NZD", per_eur: "1.84" },
+            CurrencyRate { code: "CNY", per_eur: "7.82" },
+            CurrencyRate { code: "HKD", per_eur: "8.40" },
+            CurrencyRate { code: "SGD", per_eur: "1.44" },
+            CurrencyRate { code: "KRW", per_eur: "1520.0" },
+            CurrencyRate { code: "INR", per_eur: "91.0" },
+            CurrencyRate { code: "SEK", per_eur: "11.35" },
+            CurrencyRate { code: "NOK", per_eur: "11.65" },
+            CurrencyRate { code: "DKK", per_eur: "7.46" },
+            CurrencyRate { code: "PLN", per_eur: "4.28" },
+            CurrencyRate { code: "CZK", per_eur: "25.15" },
+            CurrencyRate { code: "HUF", per_eur: "406.0" },
+            CurrencyRate { code: "BRL", per_eur: "6.30" },
+            CurrencyRate { code: "MXN", per_eur: "21.60" },
+            CurrencyRate { code: "ZAR", per_eur: "19.50" },
+            CurrencyRate { code: "TRY", per_eur: "37.80" },
+            CurrencyRate { code: "THB", per_eur: "37.20" },
+            CurrencyRate { code: "ILS", per_eur: "3.92" },
+        ],
+    }
+}
+
+pub struct CalcResult {
+    pub expression: str
+    pub answer: str
+    pub copy_value: str
+    pub detail: str
+    pub category: CalcCategory
+}
+
+pub struct CalcHistoryItem {
+    pub expression: str
+    pub answer: str
+    pub category: str
+    pub created_at_ms: i64
+}
+
+pub struct TzRule {
+    pub iana: str
+    pub offset_secs: i32
+    pub abbrev: str
+}
+
+pub struct CalcContext {
+    pub now_unix_secs: i64
+    pub local_offset_secs: i32
+    pub zones: Vec<TzRule>
+    pub currency: CurrencyTable
+}
+
+pub fn CalcContext.empty() -> CalcContext {
+    CalcContext {
+        now_unix_secs: 0i64,
+        local_offset_secs: 0i32,
+        zones: [],
+        currency: CurrencyTable.default_fallback(),
+    }
+}
+
+@derive(std.SoA)
+pub struct CatalogItem {
+    pub id: str
+    pub title: str
+    pub title_folded: str
+    pub subtitle: str
+    pub subtitle_folded: str
+    pub bundle_id: str
+    pub path: str
+    pub kind: EntryKind
+    pub priority: u8
+}
+
+pub struct SearchHit {
+    pub entry_index: u64
+    pub score: i64
+    pub tier: u8
+    pub match_indices: Vec<u64>
+}
+
+@derive(Copy, Eq, Hash)
+pub enum ScopeFilter {
+    All,
+    Applications,
+    Commands,
+}
+
+@derive(Copy, Eq)
+pub enum SectionKind {
+    Favorites,
+    Suggestions,
+    Commands,
+    Applications,
+    Results,
+    WebFallbacks,
+}
+
+@derive(Copy, Eq)
+pub enum DisplayRow {
+    SectionHeader { kind: SectionKind, count: u64 },
+    Entry { hit_index: u64, section: SectionKind, slot: u8 },
+}
+
+pub struct SearchOutput {
+    pub hits: Vec<SearchHit>
+    pub rows: Vec<DisplayRow>
+}
+
+@derive(Copy, Eq)
+pub enum ActionKind {
+    Open,
+    OpenNewInstance,
+    RevealInFinder,
+    QuitApp,
+    SearchWithArg,
+    TogglePin,
+    HideEntry,
+    UnhideAll,
+    ResetEntryRanking,
+    ResetAllRanking,
+}
+
+pub struct ActionItem {
+    pub kind: ActionKind
+    pub label: str
+    pub shortcut: str
+    pub destructive: bool
+}
+
+pub enum ActionPanelState {
+    Closed,
+    Open { entry_index: u64, selected: u64, actions: Vec<ActionItem> },
+}
+
+pub struct ArgPillState {
+    pub entry_index: u64
+    pub label: str
+    pub url_template: str
+    pub arg_query: str
+}
+
+pub enum PendingConfirm {
+    ResetAllRanking,
+    SystemAction { action: SystemActionId, title: str },
+}
+
+pub enum UndoAction {
+    UnhideEntry { entry_id: str, title: str },
+}
+
+@derive(Copy, Eq)
+pub enum ToastKind {
+    Info,
+    Error,
+}
+
+pub struct ToastState {
+    pub message: str
+    pub kind: ToastKind
+    pub undo: Option<UndoAction>
+}
+
+pub struct FrecencyRecord {
+    pub entry_id: str
+    pub anchor: f64
+    pub opened_at_ms: i64
+}
+
+pub struct LearnedTerm {
+    pub term: str
+    pub entry_id: str
+    pub updated_at_ms: i64
+}
+
+pub struct EntryPref {
+    pub entry_id: str
+    pub alias: str
+    pub pinned: bool
+    pub hidden: bool
+}
+
+pub struct PersonalizationSnapshot {
+    pub frecency: Vec<FrecencyRecord>
+    pub learned: Vec<LearnedTerm>
+    pub prefs: Vec<EntryPref>
+    pub history: Vec<str>
+    pub calc_history: Vec<CalcHistoryItem>
+}
+
+pub fn PersonalizationSnapshot.empty() -> PersonalizationSnapshot {
+    PersonalizationSnapshot {
+        frecency: [],
+        learned: [],
+        prefs: [],
+        history: [],
+        calc_history: [],
+    }
+}
+
+pub enum Screen {
+    Root,
+    EmojiPicker,
+    CalculatorHistory,
+    Confirm { prompt: str, pending: PendingConfirm },
+}
+
+pub enum Input {
+    Open { prev_pid: i32 },
+    Close,
+    Toggle { prev_pid: i32 },
+    Blur,
+    QueryChanged { query: str },
+    SelectNext,
+    SelectPrev,
+    Activate { new_instance: bool },
+    ActivateRow { hit_index: u64 },
+    ActivateCalcCard,
+    ActivateCalcHistoryRow { index: u64 },
+    QuickPick { slot: u8 },
+    ToggleActionPanel,
+    ExecuteSelectedAction,
+    ExecuteAction { index: u64 },
+    CycleScope,
+    HistoryPrev,
+    HistoryNext,
+    EnterArgPill,
+    ArgQueryChanged { query: str },
+    UndoToast,
+    ConfirmAccept,
+    ConfirmCancel,
+    OpenCalcHistory,
+    OpenEmojiPicker,
+    EmojiCycleCategory,
+    EmojiCycleSkinTone,
+    EmojiSelect { index: u64 },
+    EmojiMoveRow { delta: i64 },
+    EmojiPasteSelected,
+    EmojiCopySelected,
+    ScrollList { dy_16: i32 },
+    PanelDrag { phase: u8 },
+    Back,
+}
+
+pub enum Effect {
+    ShowWindow,
+    HideWindow { restore_pid: i32 },
+    LaunchApp { path: str, bundle_id: str, new_instance: bool },
+    RevealInFinder { path: str },
+    QuitApp { path: str, bundle_id: str, title: str },
+    OpenUrl { url: str },
+    RunSystemAction { action: SystemActionId },
+    CopyToClipboard { text: str },
+    PasteEmoji { glyph: str },
+    CopyEmoji { glyph: str },
+    RecordEmojiUse { glyph: str, now_ms: i64 },
+    SaveEmojiSkinTone { code: u8 },
+    PushCalcHistory { item: CalcHistoryItem },
+    RefreshCurrencyRates,
+    SaveFrecency { record: FrecencyRecord },
+    DeleteFrecency { entry_id: str },
+    ClearAllFrecency,
+    SaveLearnedTerm { learned: LearnedTerm },
+    DeleteLearnedTermsFor { entry_id: str },
+    SaveEntryPref { pref: EntryPref },
+    PushSearchHistory { query: str, created_at_ms: i64 },
+    Haptic,
+    TrimHeap,
+}
+
+@derive(Copy, Eq)
+pub enum InvariantViolation {
+    SelectionOutOfBounds { selected: u64, count: u64 },
+    EmptyListSelectionNonZero { selected: u64 },
+    HitIndexOutOfBounds { index: u64, catalog_len: u64 },
+    DisplayHitOutOfBounds { row: u64, hit_index: u64, results_len: u64 },
+    ActionPanelInvalidTarget { entry_index: u64, catalog_len: u64 },
+    ActionPanelSelectionOutOfBounds { selected: u64, count: u64 },
+    ArgPillInvalidTarget { entry_index: u64, catalog_len: u64 },
+    CalcFocusWithoutResult,
+    CalcHistorySelectionOutOfBounds { selected: u64, count: u64 },
+    EmojiSelectionOutOfBounds { selected: u64, count: u64 },
+}
