@@ -1,0 +1,71 @@
+namespace sigil.store
+
+@derive(Copy)
+pub struct GoldenDiffSummary {
+    pub passed: bool
+    pub mismatched: u64
+    pub total: u64
+    pub max_delta: u8
+}
+
+priv fn abs_diff_u8(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+pub fn diff_png_files(
+    expected_path: str,
+    actual_path: str,
+    tol: u8,
+) -> GoldenDiffSummary needs { std.sys.Fs } fails { Error } {
+    let exp_bytes = std.sys.Fs.read(expected_path) catch {
+        err => fail .Io { message: "failed to read expected PNG: ${std.text.show(err)}" }
+    }
+    let act_bytes = std.sys.Fs.read(actual_path) catch {
+        err => fail .Io { message: "failed to read actual PNG: ${std.text.show(err)}" }
+    }
+    let exp_img = image.png_decode(exp_bytes.view_of(), image.Caps.default(), .Libpng) catch {
+        _ => fail .Io { message: "failed to decode expected PNG" }
+    }
+    let act_img = image.png_decode(act_bytes.view_of(), image.Caps.default(), .Libpng) catch {
+        _ => fail .Io { message: "failed to decode actual PNG" }
+    }
+    if exp_img.w != act_img.w || exp_img.h != act_img.h {
+        let total = exp_img.w.to_u64() * exp_img.h.to_u64()
+        return GoldenDiffSummary {
+            passed: false,
+            mismatched: total,
+            total: total,
+            max_delta: 255u8,
+        }
+    }
+    let total = exp_img.w.to_u64() * exp_img.h.to_u64()
+    let mismatched = 0u64
+    let max_delta = 0u8
+    let ep = exp_img.pixels.view_of()
+    let ap = act_img.pixels.view_of()
+    for i in 0u64..total {
+        let off = i * 4u64
+        if off + 3u64 >= ep.len() || off + 3u64 >= ap.len() {
+            break
+        }
+        let d0 = abs_diff_u8(ep[off], ap[off])
+        let d1 = abs_diff_u8(ep[off + 1u64], ap[off + 1u64])
+        let d2 = abs_diff_u8(ep[off + 2u64], ap[off + 2u64])
+        let d3 = abs_diff_u8(ep[off + 3u64], ap[off + 3u64])
+        let d = if d0 > d1 { d0 } else { d1 }
+        let d = if d2 > d { d2 } else { d }
+        let d = if d3 > d { d3 } else { d }
+        if d > max_delta {
+            max_delta = d
+        }
+        if d > tol {
+            mismatched += 1u64
+        }
+    }
+    GoldenDiffSummary {
+        passed: mismatched == 0u64,
+        mismatched: mismatched,
+        total: total,
+        max_delta: max_delta,
+    }
+}

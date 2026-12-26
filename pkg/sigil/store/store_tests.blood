@@ -1,0 +1,167 @@
+namespace sigil.store
+
+test "store migrates v1 to v6 and round-trips personalization, calc history, and emoji prefs across reopen" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("sigil-store-p3")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "sigil.db")
+        let key = std.crypto.SipKey.from_bytes([
+            1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+            9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8,
+        ])
+        let wall_ns = 1_700_000_000_000_000_000i64
+        let now_ms = 1_798_200_000_000i64
+
+        let v1 = bsqlite.Database.open_rw_trusted_with_key(db_path, key)?
+        v1.set_clock_wall_ns(wall_ns)
+        let seed_res = try {
+            let _ = v1.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")?
+            let _ = v1.exec("INSERT INTO meta (key, value) VALUES ('schema_version', 1)")?
+        }
+        bsqlite.Database.close(move v1)
+        seed_res?
+
+        let first = Store.open_with_key(db_path, key, wall_ns)?
+        let w_res = try {
+            assert first.schema_version() == SCHEMA_VERSION_V6
+            first.save_frecency("app:com.apple.Safari", 1_700_050_000.0, 1_700_000_000_000i64)?
+            first.save_learned_term("saf", "app:com.apple.Safari", 1_700_000_000_000i64)?
+            first.save_entry_pref(sigil.core.EntryPref { entry_id: "app:com.apple.Terminal", alias: "term", pinned: true, hidden: false })?
+            first.save_entry_pref(sigil.core.EntryPref { entry_id: "app:com.apple.Chess", alias: "", pinned: false, hidden: true })?
+            first.push_search_history("safari", 1_700_000_000_000i64)?
+            first.push_search_history("safari", 1_700_000_001_000i64)?
+            first.push_search_history("terminal", 1_700_000_002_000i64)?
+            first.push_calc_history(sigil.core.CalcHistoryItem {
+                expression: "100 km in mi",
+                answer: "62.137119 mi",
+                category: "UNIT",
+                created_at_ms: 1_700_000_003_000i64,
+            })?
+            first.push_calc_history(sigil.core.CalcHistoryItem {
+                expression: "100 km in mi",
+                answer: "62.137119 mi",
+                category: "UNIT",
+                created_at_ms: 1_700_000_004_000i64,
+            })?
+            first.save_currency_rates(sigil.core.CurrencyTable {
+                rates_date: "2026-12-24",
+                rates: [
+                    sigil.core.CurrencyRate { code: "EUR", per_eur: "1" },
+                    sigil.core.CurrencyRate { code: "USD", per_eur: "1.1" },
+                ],
+            }, 1_700_000_005_000i64)?
+            first.record_emoji_use("🚀", now_ms)?
+            first.record_emoji_use("⌘", now_ms + 1_000i64)?
+            first.record_emoji_use("🚀", now_ms + 2_000i64)?
+            first.save_emoji_skin_tone(3u8)?
+            first.save_vertical_position(0.44)?
+        }
+        Store.close(move first)
+        w_res?
+
+        let second = Store.open_with_key(db_path, key, wall_ns)?
+        let r_res = try {
+            assert second.schema_version() == SCHEMA_VERSION_V6
+            let snap = second.load_personalization()?
+            assert snap.frecency.len() == 1u64
+            assert snap.frecency[0u64].entry_id == "app:com.apple.Safari"
+            assert snap.learned.len() == 1u64
+            assert snap.learned[0u64].term == "saf"
+            assert snap.prefs.len() == 2u64
+            assert snap.history.len() == 2u64
+            assert snap.calc_history.len() == 1u64
+            assert snap.calc_history[0u64].expression == "100 km in mi"
+            let rates_opt = second.load_currency_rates()?
+            assert rates_opt is .Some((tbl, ts)) && tbl.rates_date == "2026-12-24" && tbl.rates.len() == 2u64 && ts == 1_700_000_005_000i64
+            let (recents, tone) = second.load_emoji_prefs()?
+            assert recents.len() == 2u64
+            assert recents[0u64] == "🚀"
+            assert recents[1u64] == "⌘"
+            assert tone == 3u8
+            let vp = second.load_vertical_position()?
+            assert vp > 0.43 && vp < 0.45
+            second.clear_calc_history()?
+            second.clear_all_frecency()?
+            let cleared = second.load_personalization()?
+            assert cleared.frecency.is_empty()
+            assert cleared.learned.is_empty()
+            assert cleared.calc_history.is_empty()
+        }
+        Store.close(move second)
+        r_res?
+    }
+}
+
+test "load_timezone_rules loads real macOS TZif files and converts Tokyo to NYC" {
+    provide { std.sys.SystemFs } {
+        let now_secs = 1_798_200_000i64
+        let rules = load_timezone_rules(["Asia/Tokyo", "America/New_York"], now_secs)
+        assert rules.len() == 2u64
+        let ctx = sigil.core.CalcContext {
+            now_unix_secs: now_secs,
+            local_offset_secs: 0i32,
+            zones: rules,
+            currency: sigil.core.CurrencyTable.default_fallback(),
+        }
+        let res = sigil.core.evaluate_query("3pm tokyo in nyc", ctx)
+        assert res is .Some(r) && r.category is .Timezone && r.answer == "01:00 EST"
+    }
+}
+
+test "diff_png_files passes on identical PNGs and flags mismatched PNGs" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("sigil-diff-p7")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let p1 = std.path.join(td.path(), "a.png")
+        let p2 = std.path.join(td.path(), "b.png")
+        let black_px: Vec<u8> = Vec.filled(64u64 * 64u64 * 4u64, 0u8)
+        let png_a = image.png_encode(image.Image { w: 64u32, h: 64u32, pixels: black_px })?
+        let black_px2: Vec<u8> = Vec.filled(64u64 * 64u64 * 4u64, 0u8)
+        let png_b = image.png_encode(image.Image { w: 64u32, h: 64u32, pixels: black_px2 })?
+        std.sys.Fs.write(p1, png_a)?
+        std.sys.Fs.write(p2, png_b)?
+
+        let same = diff_png_files(p1, p2, 0u8)?
+        assert same.passed
+        assert same.mismatched == 0u64
+        assert same.total == 4096u64
+
+        let white_px: Vec<u8> = Vec.filled(64u64 * 64u64 * 4u64, 255u8)
+        let white_png = image.png_encode(image.Image { w: 64u32, h: 64u32, pixels: white_px })?
+        std.sys.Fs.write(p2, white_png)?
+        let diff = diff_png_files(p1, p2, 2u8)?
+        assert !diff.passed
+        assert diff.mismatched > 0u64
+    }
+}
+
+test "store rejects database with newer unsupported schema_version" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("sigil-store-future")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "future.db")
+        let key = std.crypto.SipKey.from_bytes([
+            5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8,
+            5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8,
+        ])
+        let wall_ns = 1_798_200_000_000_000_000i64
+
+        let future = bsqlite.Database.open_rw_trusted_with_key(db_path, key)?
+        future.set_clock_wall_ns(wall_ns)
+        let seed_res = try {
+            let _ = future.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)")?
+            let _ = future.exec("INSERT INTO meta (key, value) VALUES ('schema_version', 99)")?
+        }
+        bsqlite.Database.close(move future)
+        seed_res?
+
+        let open_res = try { Store.open_with_key(db_path, key, wall_ns)? }
+        match move open_res {
+            .Ok(st) => {
+                Store.close(move st)
+                assert false
+            }
+            .Err(_) => {}
+        }
+    }
+}

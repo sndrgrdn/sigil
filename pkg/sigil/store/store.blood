@@ -1,0 +1,583 @@
+namespace sigil.store
+
+priv const SCHEMA_VERSION_V2: u64 = 2u64
+priv const SCHEMA_VERSION_V3: u64 = 3u64
+priv const SCHEMA_VERSION_V4: u64 = 4u64
+pub const SCHEMA_VERSION_V6: u64 = 6u64
+priv const MAX_HISTORY_ROWS: i64 = 50i64
+priv const MAX_CALC_HISTORY_ROWS: i64 = 100i64
+
+@derive(Show)
+pub enum Error {
+    Io { message: str },
+    Database { message: str },
+    Random { message: str },
+}
+
+pub linear struct Store {
+    db: bsqlite.Database
+    schema_version: u64
+}
+
+priv fn db_err(context: str, err: bsqlite.Error) -> Error {
+    .Database { message: "$context: ${std.text.show(err)}" }
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rows.cell(row, col) {
+        .Some(val) => match val.as_str() {
+            .Some(s) => s,
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rows.cell(row, col) {
+        .Some(val) => val.as_i64() ?? 0i64,
+        .None => 0i64,
+    }
+}
+
+priv fn cell_f64(rows: bsqlite.RowSet, row: u64, col: u64) -> f64 {
+    match rows.cell(row, col) {
+        .Some(val) => val.as_f64() ?? 0.0,
+        .None => 0.0,
+    }
+}
+
+priv fn cell_bool(rows: bsqlite.RowSet, row: u64, col: u64) -> bool {
+    match rows.cell(row, col) {
+        .Some(val) => val.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv fn run_migration(mut db: bsqlite.Database, target_version: u64, ddl: [str]) needs { std.sys.Fs } fails { Error } {
+    let _ = db.transaction { mut tx =>
+        for i in 0u64..ddl.len() {
+            let _ = tx.exec(ddl[i])?
+        }
+        let _ = tx.exec_params(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+            [bsqlite.OwnedVal.Int(target_version.to_i64())],
+        )?
+        ()
+    } catch {
+        err => fail db_err("failed to migrate database to v$target_version", err)
+    }
+}
+
+pub fn Store.open_with_key(path: str, key: std.crypto.SipKey, wall_ns: i64) -> Store needs { std.sys.Fs } fails { Error } {
+    let db = bsqlite.Database.open_rw_trusted_with_key(path, key) catch {
+        err => fail db_err("failed to open database", err)
+    }
+    errdefer bsqlite.Database.close(move db)
+
+    db.set_clock_wall_ns(wall_ns)
+
+    let _ = db.exec("PRAGMA journal_mode=WAL") catch {
+        err => fail db_err("failed to enable WAL mode", err)
+    }
+    let _ = db.exec("PRAGMA fullfsync=ON") catch {
+        err => fail db_err("failed to enable fullfsync", err)
+    }
+
+    let _ = db.exec(
+        "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
+    ) catch {
+        err => fail db_err("failed to create meta table", err)
+    }
+
+    let _ = db.exec(
+        "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', 1)"
+    ) catch {
+        err => fail db_err("failed to seed schema_version", err)
+    }
+
+    let rows = db.query(
+        "SELECT value FROM meta WHERE key = 'schema_version'"
+    ) catch {
+        err => fail db_err("failed to read schema_version", err)
+    }
+
+    let version: u64 = match rows.cell(0u64, 0u64) {
+        .Some(.Int(v)) if v >= 0 => v.to_u64(),
+        .Some(_) | .None => fail .Database { message: "missing or invalid schema_version row" },
+    }
+
+    if version > SCHEMA_VERSION_V6 {
+        fail .Database { message: "unsupported newer schema_version: $version (max $SCHEMA_VERSION_V6)" }
+    }
+    if version < SCHEMA_VERSION_V2 {
+        run_migration(mut db, SCHEMA_VERSION_V2, [
+            "CREATE TABLE IF NOT EXISTS frecency (entry_id TEXT PRIMARY KEY, anchor REAL NOT NULL, opened_at_ms INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS learned_terms (term TEXT NOT NULL, entry_id TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY (term, entry_id))",
+            "CREATE TABLE IF NOT EXISTS entry_prefs (entry_id TEXT PRIMARY KEY, alias TEXT NOT NULL, pinned INTEGER NOT NULL, hidden INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS search_history (id INTEGER PRIMARY KEY AUTOINCREMENT, query TEXT NOT NULL, created_at_ms INTEGER NOT NULL)",
+        ])?
+        version = SCHEMA_VERSION_V2
+    }
+    if version < SCHEMA_VERSION_V3 {
+        run_migration(mut db, SCHEMA_VERSION_V3, [
+            "CREATE TABLE IF NOT EXISTS calc_history (id INTEGER PRIMARY KEY AUTOINCREMENT, expression TEXT NOT NULL, answer TEXT NOT NULL, category TEXT NOT NULL, created_at_ms INTEGER NOT NULL)",
+        ])?
+        version = SCHEMA_VERSION_V3
+    }
+    if version < SCHEMA_VERSION_V4 {
+        run_migration(mut db, SCHEMA_VERSION_V4, [
+            "CREATE TABLE IF NOT EXISTS currency_rates (code TEXT PRIMARY KEY, per_eur TEXT NOT NULL, rates_date TEXT NOT NULL, fetched_at_ms INTEGER NOT NULL)",
+        ])?
+        version = SCHEMA_VERSION_V4
+    }
+    if version < SCHEMA_VERSION_V6 {
+        run_migration(mut db, SCHEMA_VERSION_V6, [
+            "CREATE TABLE IF NOT EXISTS emoji_usage (glyph TEXT PRIMARY KEY, use_count INTEGER NOT NULL, last_used_ms INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS app_prefs (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        ])?
+        version = SCHEMA_VERSION_V6
+    }
+
+    Store {
+        db: db,
+        schema_version: version,
+    }
+}
+
+pub fn Store.open(path: str) -> Store needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let key = std.crypto.SipKey.random() catch {
+        err => fail .Random { message: "failed to generate database key: ${std.text.show(err)}" }
+    }
+    let wall_ns = std.time.wall_ns()
+    Store.open_with_key(path, key, wall_ns)?
+}
+
+pub fn Store.schema_version(s: Store) -> u64 {
+    s.schema_version
+}
+
+pub fn Store.set_clock_wall_ns(mut s: Store, wall_ns: i64) {
+    s.db.set_clock_wall_ns(wall_ns)
+}
+
+pub fn Store.load_personalization(mut s: Store) -> sigil.core.PersonalizationSnapshot needs { std.sys.Fs } fails { Error } {
+    let frecency: Vec<sigil.core.FrecencyRecord> = []
+    let f_rows = s.db.query("SELECT entry_id, anchor, opened_at_ms FROM frecency") catch {
+        err => fail db_err("failed to load frecency", err)
+    }
+    for i in 0u64..f_rows.len() {
+        let entry_id = cell_str(f_rows, i, 0u64)
+        if !entry_id.is_empty() {
+            frecency.push(sigil.core.FrecencyRecord {
+                entry_id: entry_id,
+                anchor: cell_f64(f_rows, i, 1u64),
+                opened_at_ms: cell_i64(f_rows, i, 2u64),
+            })
+        }
+    }
+
+    let learned: Vec<sigil.core.LearnedTerm> = []
+    let l_rows = s.db.query("SELECT term, entry_id, updated_at_ms FROM learned_terms") catch {
+        err => fail db_err("failed to load learned_terms", err)
+    }
+    for i in 0u64..l_rows.len() {
+        let term = cell_str(l_rows, i, 0u64)
+        let entry_id = cell_str(l_rows, i, 1u64)
+        if !term.is_empty() && !entry_id.is_empty() {
+            learned.push(sigil.core.LearnedTerm {
+                term: term,
+                entry_id: entry_id,
+                updated_at_ms: cell_i64(l_rows, i, 2u64),
+            })
+        }
+    }
+
+    let prefs: Vec<sigil.core.EntryPref> = []
+    let p_rows = s.db.query("SELECT entry_id, alias, pinned, hidden FROM entry_prefs") catch {
+        err => fail db_err("failed to load entry_prefs", err)
+    }
+    for i in 0u64..p_rows.len() {
+        let entry_id = cell_str(p_rows, i, 0u64)
+        if !entry_id.is_empty() {
+            prefs.push(sigil.core.EntryPref {
+                entry_id: entry_id,
+                alias: cell_str(p_rows, i, 1u64),
+                pinned: cell_bool(p_rows, i, 2u64),
+                hidden: cell_bool(p_rows, i, 3u64),
+            })
+        }
+    }
+
+    let history: Vec<str> = []
+    let h_rows = s.db.query("SELECT query FROM search_history ORDER BY id ASC") catch {
+        err => fail db_err("failed to load search_history", err)
+    }
+    for i in 0u64..h_rows.len() {
+        let q = cell_str(h_rows, i, 0u64)
+        if !q.is_empty() {
+            history.push(q)
+        }
+    }
+
+    let calc_history: Vec<sigil.core.CalcHistoryItem> = []
+    let c_rows = s.db.query(
+        "SELECT expression, answer, category, created_at_ms FROM calc_history ORDER BY id DESC LIMIT 100"
+    ) catch {
+        err => fail db_err("failed to load calc_history", err)
+    }
+    for i in 0u64..c_rows.len() {
+        let expr = cell_str(c_rows, i, 0u64)
+        let ans = cell_str(c_rows, i, 1u64)
+        if !expr.is_empty() && !ans.is_empty() {
+            calc_history.push(sigil.core.CalcHistoryItem {
+                expression: expr,
+                answer: ans,
+                category: cell_str(c_rows, i, 2u64),
+                created_at_ms: cell_i64(c_rows, i, 3u64),
+            })
+        }
+    }
+
+    sigil.core.PersonalizationSnapshot {
+        frecency: frecency,
+        learned: learned,
+        prefs: prefs,
+        history: history,
+        calc_history: calc_history,
+    }
+}
+
+pub fn Store.save_frecency(
+    mut s: Store,
+    entry_id: str,
+    anchor: f64,
+    opened_at_ms: i64,
+) needs { std.sys.Fs } fails { Error } {
+    let safe_anchor = if std.f64.is_finite(anchor) { anchor } else { 0.0 }
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO frecency (entry_id, anchor, opened_at_ms) VALUES (?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(entry_id),
+            bsqlite.OwnedVal.Real(safe_anchor),
+            bsqlite.OwnedVal.Int(opened_at_ms),
+        ],
+    ) catch {
+        err => fail db_err("failed to save frecency", err)
+    }
+}
+
+pub fn Store.delete_frecency(mut s: Store, entry_id: str) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.exec_params(
+        "DELETE FROM frecency WHERE entry_id = ?",
+        [bsqlite.OwnedVal.text(entry_id)],
+    ) catch {
+        err => fail db_err("failed to delete frecency", err)
+    }
+}
+
+pub fn Store.clear_all_frecency(mut s: Store) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.transaction { mut tx =>
+        let _ = tx.exec("DELETE FROM frecency")?
+        let _ = tx.exec("DELETE FROM learned_terms")?
+        ()
+    } catch {
+        err => fail db_err("failed to clear frecency", err)
+    }
+}
+
+pub fn Store.save_learned_term(
+    mut s: Store,
+    term: str,
+    entry_id: str,
+    updated_at_ms: i64,
+) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO learned_terms (term, entry_id, updated_at_ms) VALUES (?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(term),
+            bsqlite.OwnedVal.text(entry_id),
+            bsqlite.OwnedVal.Int(updated_at_ms),
+        ],
+    ) catch {
+        err => fail db_err("failed to save learned term", err)
+    }
+}
+
+pub fn Store.delete_learned_terms_for(mut s: Store, entry_id: str) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.exec_params(
+        "DELETE FROM learned_terms WHERE entry_id = ?",
+        [bsqlite.OwnedVal.text(entry_id)],
+    ) catch {
+        err => fail db_err("failed to delete learned terms", err)
+    }
+}
+
+pub fn Store.save_entry_pref(
+    mut s: Store,
+    pref: sigil.core.EntryPref,
+) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO entry_prefs (entry_id, alias, pinned, hidden) VALUES (?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(pref.entry_id),
+            bsqlite.OwnedVal.text(pref.alias),
+            bsqlite.OwnedVal.bool(pref.pinned),
+            bsqlite.OwnedVal.bool(pref.hidden),
+        ],
+    ) catch {
+        err => fail db_err("failed to save entry pref", err)
+    }
+}
+
+pub fn Store.push_search_history(
+    mut s: Store,
+    query: str,
+    created_at_ms: i64,
+) needs { std.sys.Fs } fails { Error } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return
+    }
+    let last_rows = s.db.query("SELECT query FROM search_history ORDER BY id DESC LIMIT 1") catch {
+        err => fail db_err("failed to check search history", err)
+    }
+    if last_rows.len() > 0u64 && cell_str(last_rows, 0u64, 0u64) == trimmed {
+        return
+    }
+    let _ = s.db.transaction { mut tx =>
+        let _ = tx.exec_params(
+            "INSERT INTO search_history (query, created_at_ms) VALUES (?, ?)",
+            [
+                bsqlite.OwnedVal.text(trimmed),
+                bsqlite.OwnedVal.Int(created_at_ms),
+            ],
+        )?
+        let _ = tx.exec_params(
+            "DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY id DESC LIMIT ?)",
+            [bsqlite.OwnedVal.Int(MAX_HISTORY_ROWS)],
+        )?
+        ()
+    } catch {
+        err => fail db_err("failed to persist search history", err)
+    }
+}
+
+pub fn Store.push_calc_history(
+    mut s: Store,
+    item: sigil.core.CalcHistoryItem,
+) needs { std.sys.Fs } fails { Error } {
+    if item.expression.is_empty() || item.answer.is_empty() {
+        return
+    }
+    let last_rows = s.db.query("SELECT expression, answer FROM calc_history ORDER BY id DESC LIMIT 1") catch {
+        err => fail db_err("failed to check calc history", err)
+    }
+    if last_rows.len() > 0u64
+        && cell_str(last_rows, 0u64, 0u64) == item.expression
+        && cell_str(last_rows, 0u64, 1u64) == item.answer
+    {
+        return
+    }
+    let _ = s.db.transaction { mut tx =>
+        let _ = tx.exec_params(
+            "INSERT INTO calc_history (expression, answer, category, created_at_ms) VALUES (?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.text(item.expression),
+                bsqlite.OwnedVal.text(item.answer),
+                bsqlite.OwnedVal.text(item.category),
+                bsqlite.OwnedVal.Int(item.created_at_ms),
+            ],
+        )?
+        let _ = tx.exec_params(
+            "DELETE FROM calc_history WHERE id NOT IN (SELECT id FROM calc_history ORDER BY id DESC LIMIT ?)",
+            [bsqlite.OwnedVal.Int(MAX_CALC_HISTORY_ROWS)],
+        )?
+        ()
+    } catch {
+        err => fail db_err("failed to persist calc history", err)
+    }
+}
+
+pub fn Store.clear_calc_history(mut s: Store) needs { std.sys.Fs } fails { Error } {
+    let _ = s.db.exec("DELETE FROM calc_history") catch {
+        err => fail db_err("failed to clear calc history", err)
+    }
+}
+
+pub fn load_timezone_rules(ianas: [str], now_unix_secs: i64) -> Vec<sigil.core.TzRule> needs { std.sys.Fs } {
+    let rules: Vec<sigil.core.TzRule> = []
+    for i in 0u64..ianas.len() {
+        let iana = ianas[i]
+        if iana == "UTC" {
+            rules.push(sigil.core.TzRule { iana: "UTC", offset_secs: 0i32, abbrev: "UTC" })
+            continue
+        }
+        let tz_opt: Option<time.TimeZone> = try { time.load_system(iana)? }
+        if tz_opt is .Some(tz) {
+            let info = tz.offset_at(now_unix_secs)
+            rules.push(sigil.core.TzRule {
+                iana: iana.clone(),
+                offset_secs: info.offset_secs,
+                abbrev: info.abbrev.clone(),
+            })
+        }
+    }
+    rules
+}
+
+pub fn Store.load_currency_rates(
+    mut s: Store,
+) -> Option<(sigil.core.CurrencyTable, i64)> needs { std.sys.Fs } fails { Error } {
+    let rows = s.db.query(
+        "SELECT code, per_eur, rates_date, fetched_at_ms FROM currency_rates ORDER BY code ASC"
+    ) catch {
+        err => fail db_err("failed to load currency_rates", err)
+    }
+    if rows.is_empty() {
+        return .None
+    }
+    let rates: Vec<sigil.core.CurrencyRate> = []
+    let rates_date = cell_str(rows, 0u64, 2u64)
+    let fetched_at_ms = cell_i64(rows, 0u64, 3u64)
+    for i in 0u64..rows.len() {
+        let code = cell_str(rows, i, 0u64)
+        let per_eur = cell_str(rows, i, 1u64)
+        if !code.is_empty() && !per_eur.is_empty() {
+            rates.push(sigil.core.CurrencyRate { code: code, per_eur: per_eur })
+        }
+    }
+    if rates.is_empty() {
+        return .None
+    }
+    .Some((sigil.core.CurrencyTable { rates_date: rates_date, rates: rates }, fetched_at_ms))
+}
+
+pub fn Store.save_currency_rates(
+    mut s: Store,
+    table: sigil.core.CurrencyTable,
+    fetched_at_ms: i64,
+) needs { std.sys.Fs } fails { Error } {
+    if table.rates.is_empty() {
+        return
+    }
+    let _ = s.db.transaction { mut tx =>
+        let _ = tx.exec("DELETE FROM currency_rates")?
+        for i in 0u64..table.rates.len() {
+            let r = table.rates[i]
+            let _ = tx.exec_params(
+                "INSERT OR REPLACE INTO currency_rates (code, per_eur, rates_date, fetched_at_ms) VALUES (?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.text(r.code),
+                    bsqlite.OwnedVal.text(r.per_eur),
+                    bsqlite.OwnedVal.text(table.rates_date),
+                    bsqlite.OwnedVal.Int(fetched_at_ms),
+                ],
+            )?
+        }
+        ()
+    } catch {
+        err => fail db_err("failed to save currency_rates", err)
+    }
+}
+
+pub fn Store.load_emoji_prefs(mut s: Store) -> (Vec<str>, u8) needs { std.sys.Fs } fails { Error } {
+    let recents: Vec<str> = []
+    let rows = s.db.query(
+        "SELECT glyph FROM emoji_usage ORDER BY last_used_ms DESC, use_count DESC LIMIT 24"
+    ) catch {
+        err => fail db_err("failed to load emoji_usage", err)
+    }
+    for i in 0u64..rows.len() {
+        let g = cell_str(rows, i, 0u64)
+        if !g.is_empty() {
+            recents.push(g)
+        }
+    }
+    let pref_rows = s.db.query_params(
+        "SELECT value FROM app_prefs WHERE key = ?",
+        [bsqlite.OwnedVal.text("emoji_skin_tone")],
+    ) catch {
+        err => fail db_err("failed to load emoji_skin_tone", err)
+    }
+    let tone_code = if pref_rows.len() > 0u64 {
+        let raw = cell_str(pref_rows, 0u64, 0u64)
+        let parsed: Option<u64> = try { std.num.parse_u64(raw)? }
+        match parsed {
+            .Some(v) if v <= 5u64 => v.to_u8(),
+            _ => 0u8,
+        }
+    } else {
+        0u8
+    }
+    (recents, tone_code)
+}
+
+pub fn Store.record_emoji_use(
+    mut s: Store,
+    glyph: str,
+    now_ms: i64,
+) needs { std.sys.Fs } fails { Error } {
+    if glyph.is_empty() {
+        return
+    }
+    let _ = s.db.exec_params(
+        "INSERT INTO emoji_usage (glyph, use_count, last_used_ms) VALUES (?, 1, ?) ON CONFLICT(glyph) DO UPDATE SET use_count = use_count + 1, last_used_ms = excluded.last_used_ms",
+        [
+            bsqlite.OwnedVal.text(glyph),
+            bsqlite.OwnedVal.Int(now_ms),
+        ],
+    ) catch {
+        err => fail db_err("failed to record emoji use", err)
+    }
+}
+
+pub fn Store.save_emoji_skin_tone(
+    mut s: Store,
+    code: u8,
+) needs { std.sys.Fs } fails { Error } {
+    let clamped = if code > 5u8 { 0u8 } else { code }
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO app_prefs (key, value) VALUES ('emoji_skin_tone', ?)",
+        [bsqlite.OwnedVal.text("$clamped")],
+    ) catch {
+        err => fail db_err("failed to save emoji_skin_tone", err)
+    }
+}
+
+pub fn Store.load_vertical_position(mut s: Store) -> f32 needs { std.sys.Fs } fails { Error } {
+    let rows = s.db.query_params(
+        "SELECT value FROM app_prefs WHERE key = ?",
+        [bsqlite.OwnedVal.text("vertical_position")],
+    ) catch {
+        err => fail db_err("failed to load vertical_position", err)
+    }
+    if rows.is_empty() {
+        return sigil.core.DEFAULT_VERTICAL_POSITION
+    }
+    let raw = cell_str(rows, 0u64, 0u64)
+    let parsed: Option<u64> = try { std.num.parse_u64(raw)? }
+    match parsed {
+        .Some(hundredths) => sigil.core.clamp_vertical_position(hundredths.to_f32() / 100.0),
+        .None => sigil.core.DEFAULT_VERTICAL_POSITION,
+    }
+}
+
+pub fn Store.save_vertical_position(
+    mut s: Store,
+    pos: f32,
+) needs { std.sys.Fs } fails { Error } {
+    let clamped = sigil.core.clamp_vertical_position(pos)
+    let hundredths = (clamped.to_f64() * 100.0 + 0.5).to_i64()
+    let _ = s.db.exec_params(
+        "INSERT OR REPLACE INTO app_prefs (key, value) VALUES ('vertical_position', ?)",
+        [bsqlite.OwnedVal.text("$hundredths")],
+    ) catch {
+        err => fail db_err("failed to save vertical_position", err)
+    }
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db, schema_version: _ } = s
+    bsqlite.Database.close(move db)
+}
