@@ -1,0 +1,113 @@
+namespace sigil.macos
+
+pub bundle MacBridges = {
+    MacSys,
+    MacApps,
+    MacClip,
+}
+
+@derive(Copy, Eq)
+pub struct Appearance {
+    pub dark: bool
+    pub reduce_motion: bool
+    pub reduce_transparency: bool
+    pub increase_contrast: bool
+}
+
+pub shareable extern service MacSys {
+    fn frontmost_pid() -> i32 = "sigil_mac_frontmost_pid"
+    fn is_dark_appearance() -> u8 = "sigil_mac_is_dark_appearance"
+    fn reduce_motion() -> u8 = "sigil_mac_reduce_motion"
+    fn reduce_transparency() -> u8 = "sigil_mac_reduce_transparency"
+    fn increase_contrast() -> u8 = "sigil_mac_increase_contrast"
+    fn open_url(@ptr url: [u8], url_len: u64) -> u8 = "sigil_mac_open_url"
+    fn ensure_private_dir(@ptr path: [u8], path_len: u64) -> u8 = "sigil_mac_ensure_private_dir"
+    fn chmod_0600(@ptr path: [u8], path_len: u64) -> u8 = "sigil_mac_chmod_0600"
+    fn run_system_action(action_code: u32) -> u8 = "sigil_mac_run_system_action"
+    fn fetch_ecb_rates(@ptr mut buf: [u8], cap: u64) -> u64 = "sigil_mac_fetch_ecb_rates"
+    fn cancel_bg_work() = "sigil_mac_cancel_bg_work"
+    fn wake_loop() = "sigil_mac_wake_loop"
+    fn opened_at_login() -> u8 = "sigil_mac_opened_at_login"
+    fn hand_over() -> u8 = "sigil_mac_hand_over"
+    fn backing_scale() -> f32 = "sigil_mac_backing_scale"
+    fn mouse_screen_y() -> f32 = "sigil_mac_mouse_screen_y"
+    fn style_panel_border(rim_rgb: u32, rim_alpha: f32, corner_radius: f32) = "sigil_mac_style_panel_border"
+}
+
+pub fn frontmost_pid() -> i32 needs { MacSys } {
+    MacSys.frontmost_pid()
+}
+
+pub fn appearance() -> Appearance needs { MacSys } {
+    Appearance {
+        dark: MacSys.is_dark_appearance() != 0u8,
+        reduce_motion: MacSys.reduce_motion() != 0u8,
+        reduce_transparency: MacSys.reduce_transparency() != 0u8,
+        increase_contrast: MacSys.increase_contrast() != 0u8,
+    }
+}
+
+pub fn open_url(url: str) -> bool needs { MacSys } {
+    let ub: [u8] = url
+    MacSys.open_url(ub, ub.len()) != 0u8
+}
+
+pub fn ensure_private_dir(path: str) -> bool needs { MacSys } {
+    let pb: [u8] = path
+    MacSys.ensure_private_dir(pb, pb.len()) != 0u8
+}
+
+pub fn chmod_0600(path: str) -> bool needs { MacSys } {
+    let pb: [u8] = path
+    MacSys.chmod_0600(pb, pb.len()) != 0u8
+}
+
+pub fn run_system_action(action: sigil.core.SystemActionId) -> bool needs { MacSys } {
+    MacSys.run_system_action(action.code()) != 0u8
+}
+
+pub fn fetch_ecb_rates() -> Option<str> needs { MacSys } {
+    let buf: [u8; 8192] = [0u8; 8192]
+    let n = MacSys.fetch_ecb_rates(mut buf, 8192u64)
+    if n == 0u64 || n > 8192u64 {
+        return .None
+    }
+    decode_utf8_prefix(buf, n)
+}
+
+pub fn cancel_bg_work() needs { MacSys } {
+    MacSys.cancel_bg_work()
+}
+
+pub fn wake_loop() needs { MacSys } {
+    MacSys.wake_loop()
+}
+
+pub fn opened_at_login() -> bool needs { MacSys } {
+    MacSys.opened_at_login() != 0u8
+}
+
+pub fn hand_over() -> bool needs { MacSys } {
+    MacSys.hand_over() != 0u8
+}
+
+pub fn backing_scale() -> f32 needs { MacSys } {
+    let s = MacSys.backing_scale()
+    if s > 0.0 { s } else { 2.0 }
+}
+
+pub fn mouse_screen_y() -> f32 needs { MacSys } {
+    MacSys.mouse_screen_y()
+}
+
+pub fn style_panel_border(rim_rgb: u32, rim_alpha: f32, corner_radius: f32) needs { MacSys } {
+    MacSys.style_panel_border(rim_rgb, rim_alpha, corner_radius)
+}
+
+priv fn decode_utf8_prefix(buf: [u8], len: u64) -> Option<str> {
+    let clamped = if len > buf.len() { buf.len() } else { len }
+    let s = std.text.from_utf8_slice(buf[0u64..clamped]) catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(s)
+}

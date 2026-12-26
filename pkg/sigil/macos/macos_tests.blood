@@ -1,0 +1,50 @@
+namespace sigil.macos
+
+test "appearance, mouse_screen_y, and frontmost_pid query macOS cleanly" {
+    provide { MacSys } {
+        let pref = appearance()
+        let _ = pref.increase_contrast
+        let _ = opened_at_login()
+        assert backing_scale() > 0.0
+        let _ = mouse_screen_y()
+        let pid = frontmost_pid()
+        assert pid >= 0i32
+    }
+}
+
+test "open_url rejects empty and schemeless URLs" {
+    provide { MacSys } {
+        assert !open_url("")
+        assert !open_url("://invalid")
+    }
+}
+
+test "ensure_private_dir and chmod_0600 succeed on temp dir" {
+    provide { MacSys, std.sys.SystemEnv, std.sys.SystemFs } {
+        let td = std.r#test.TempDir.with_prefix("sigil-mac-priv")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let sub = std.path.join(td.path(), "private")
+        assert ensure_private_dir(sub)
+        let file = std.path.join(sub, "sigil.db")
+        std.sys.Fs.write(file, [1u8, 2u8, 3u8])?
+        assert chmod_0600(file)
+    }
+}
+
+test "scan_applications discovers macOS app bundles" {
+    provide { MacApps } {
+        let apps = scan_applications()
+        assert apps.len() > 0u64
+        let found_finder = for i in 0u64..apps.len() {
+            if apps[i].title == "Finder" {
+                break true
+            }
+        } else {
+            false
+        }
+        assert found_finder
+        let _ = running_app_bundle_ids()
+        let icon_opt = draw_app_icon("/System/Library/CoreServices/Finder.app", 22.0, 2.0)
+        assert icon_opt is .Some(ic) && ic.side == 44u64 && ic.rgba.len() == 44u64 * 44u64 * 4u64
+    }
+}

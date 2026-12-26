@@ -1,0 +1,157 @@
+namespace sigil.macos
+
+pub shareable extern service MacApps {
+    fn scan_apps_snapshot() -> u64 = "sigil_mac_scan_apps_snapshot"
+    fn scan_apps_len(handle: u64) -> u32 = "sigil_mac_scan_apps_len"
+    fn scan_apps_get(
+        handle: u64,
+        index: u32,
+        @ptr mut title_buf: [u8],
+        title_cap: u64,
+        mut out_title_len: u64,
+        @ptr mut path_buf: [u8],
+        path_cap: u64,
+        mut out_path_len: u64,
+        @ptr mut bundle_buf: [u8],
+        bundle_cap: u64,
+        mut out_bundle_len: u64,
+    ) -> u8 = "sigil_mac_scan_apps_get"
+    fn scan_apps_free(handle: u64) = "sigil_mac_scan_apps_free"
+    fn launch_or_focus(
+        @ptr path: [u8],
+        path_len: u64,
+        @ptr bundle_id: [u8],
+        bundle_len: u64,
+        new_instance: u8,
+    ) -> u8 = "sigil_mac_launch_or_focus"
+    fn running_apps(@ptr mut out: [u8], cap: u64) -> u64 = "sigil_mac_running_apps"
+    fn reveal_in_finder(@ptr path: [u8], path_len: u64) -> u8 = "sigil_mac_reveal_in_finder"
+    fn quit_app(
+        @ptr path: [u8],
+        path_len: u64,
+        @ptr bundle_id: [u8],
+        bundle_len: u64,
+    ) -> u8 = "sigil_mac_quit_app"
+    fn draw_app_icon(
+        @ptr path: [u8],
+        path_len: u64,
+        box_pt: f32,
+        scale: f32,
+        @ptr mut out: [u8],
+        cap: u64,
+    ) -> u64 = "sigil_mac_draw_app_icon"
+}
+
+priv linear struct AppScanHandle {
+    raw: u64
+}
+
+priv fn AppScanHandle.close(move h: AppScanHandle) needs { MacApps } {
+    let AppScanHandle { raw } = h
+    if raw != 0u64 {
+        MacApps.scan_apps_free(raw)
+    }
+}
+
+pub fn scan_applications() -> Vec<sigil.core.CatalogItem> needs { MacApps } {
+    let handle = AppScanHandle { raw: MacApps.scan_apps_snapshot() }
+    defer AppScanHandle.close(move handle)
+
+    let count = MacApps.scan_apps_len(handle.raw)
+    let out: Vec<sigil.core.CatalogItem> = Vec.with_capacity(count.to_u64())
+    let title_buf: [u8; 512] = [0u8; 512]
+    let path_buf: [u8; 2048] = [0u8; 2048]
+    let bundle_buf: [u8; 512] = [0u8; 512]
+
+    for i in 0u32..count {
+        let title_len = 0u64
+        let path_len = 0u64
+        let bundle_len = 0u64
+        let ok = MacApps.scan_apps_get(
+            handle.raw,
+            i,
+            mut title_buf,
+            512u64,
+            mut title_len,
+            mut path_buf,
+            2048u64,
+            mut path_len,
+            mut bundle_buf,
+            512u64,
+            mut bundle_len,
+        )
+        if ok != 0u8 {
+            if decode_utf8_prefix(title_buf, title_len) is .Some(title) {
+                if decode_utf8_prefix(path_buf, path_len) is .Some(path) {
+                    let bundle_id = decode_utf8_prefix(bundle_buf, bundle_len) ?? ""
+                    if !title.is_empty() && !path.is_empty() {
+                        out.push(sigil.core.CatalogItem.application(title, path, bundle_id))
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn launch_or_focus(path: str, bundle_id: str, new_instance: bool) -> bool needs { MacApps } {
+    let pb: [u8] = path
+    let bb: [u8] = bundle_id
+    let flag = if new_instance { 1u8 } else { 0u8 }
+    MacApps.launch_or_focus(pb, pb.len(), bb, bb.len(), flag) != 0u8
+}
+
+pub fn running_app_bundle_ids() -> Vec<str> needs { MacApps } {
+    let buf: Vec<u8> = Vec.filled(16_384u64, 0u8)
+    let n = MacApps.running_apps(mut buf.items.slice_mut(0u64, 16_384u64), 16_384u64)
+    let out: Vec<str> = []
+    if n == 0u64 {
+        return out
+    }
+    let text_opt = decode_utf8_prefix(buf.view_of(), n)
+    let .Some(text) = text_opt else {
+        return out
+    }
+    let lines = text.lines()
+    for i in 0u64..lines.len() {
+        let line = lines[i].trim()
+        if !line.is_empty() {
+            out.push(line)
+        }
+    }
+    out
+}
+
+pub fn reveal_in_finder(path: str) -> bool needs { MacApps } {
+    let pb: [u8] = path
+    MacApps.reveal_in_finder(pb, pb.len()) != 0u8
+}
+
+pub fn quit_app(path: str, bundle_id: str) -> bool needs { MacApps } {
+    let pb: [u8] = path
+    let bb: [u8] = bundle_id
+    MacApps.quit_app(pb, pb.len(), bb, bb.len()) != 0u8
+}
+
+pub struct AppIconRgba {
+    pub rgba: Vec<u8>
+    pub side: u64
+}
+
+pub fn draw_app_icon(path: str, box_pt: f32, scale: f32) -> Option<AppIconRgba> needs { MacApps } {
+    if path.is_empty() || !(box_pt > 0.0) || !(scale > 0.0) {
+        return .None
+    }
+    let max_bytes: u64 = 256u64 * 256u64 * 4u64
+    let buf: Vec<u8> = Vec.filled(max_bytes, 0u8)
+    let pb: [u8] = path
+    let side = MacApps.draw_app_icon(pb, pb.len(), box_pt, scale, mut buf.items.slice_mut(0u64, max_bytes), max_bytes)
+    if side == 0u64 || side > 256u64 {
+        return .None
+    }
+    let byte_len = side * side * 4u64
+    .Some(AppIconRgba {
+        rgba: buf.slice(0u64, byte_len),
+        side: side,
+    })
+}

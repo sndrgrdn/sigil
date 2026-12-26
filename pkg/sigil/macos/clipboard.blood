@@ -1,0 +1,15 @@
+namespace sigil.macos
+
+pub shareable extern service MacClip {
+    fn write_text(@ptr data: [u8], len: u64) -> u8 = "sigil_mac_clip_write_text"
+    fn send_cmd_v(target_pid: i32) -> u8 = "sigil_mac_clip_send_cmd_v"
+}
+
+pub fn write_pasteboard_text(text: str) -> bool needs { MacClip } {
+    let tb: [u8] = text
+    MacClip.write_text(tb, tb.len()) != 0u8
+}
+
+pub fn send_cmd_v(target_pid: i32) -> bool needs { MacClip } {
+    MacClip.send_cmd_v(target_pid) != 0u8
+}
