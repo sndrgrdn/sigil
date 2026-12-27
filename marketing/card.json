@@ -1,0 +1,442 @@
+{
+  "version": 1,
+  "rate": "60/1",
+  "size": [
+    1600,
+    840
+  ],
+  "media": {
+    "emblem": "../build/marketing/sigil-emblem-3d.png",
+    "bg_solid": {
+      "type": "solid",
+      "color": "#0A0A0A"
+    },
+    "rule_solid": {
+      "type": "solid",
+      "color": "#5C121D"
+    },
+    "stamp_solid": {
+      "type": "solid",
+      "color": "#DC1F3A",
+      "radius": 4
+    },
+    "adj_grain": {
+      "type": "adjustment"
+    },
+    "t_wordmark": {
+      "type": "text",
+      "text": "SIGIL",
+      "font": "../Resources/Fonts/anton.ttf",
+      "size": 250,
+      "color": "#DC1F3A",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l1_a": {
+      "type": "text",
+      "text": "a",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l1_s1": {
+      "type": "text",
+      "text": "STUPIDLY FAST",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 38,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    },
+    "t_l1_b": {
+      "type": "text",
+      "text": "launcher for macOS.",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l2_s1": {
+      "type": "text",
+      "text": "METAL UI",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 38,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    },
+    "t_l2_a": {
+      "type": "text",
+      "text": "with",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l2_s2": {
+      "type": "text",
+      "text": "CARBON GLASS",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 38,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    },
+    "t_l2_b": {
+      "type": "text",
+      "text": "and",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l2_s3": {
+      "type": "text",
+      "text": "ZERO UNSAFE",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 38,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    },
+    "t_dot": {
+      "type": "text",
+      "text": ".",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l3_a": {
+      "type": "text",
+      "text": "cmd+space.  zero config.",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 42,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_l3_s1": {
+      "type": "text",
+      "text": "WRITTEN IN BLOOD",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 38,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    }
+  },
+  "clips": [
+    {
+      "id": "bg",
+      "track": 0,
+      "src": "bg_solid",
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "emblem_top",
+      "track": 1,
+      "src": "emblem",
+      "rect": [
+        110,
+        96,
+        260,
+        260
+      ],
+      "fit": "contain",
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "wordmark",
+      "track": 2,
+      "src": "t_wordmark",
+      "rect": [
+        404,
+        90,
+        900,
+        272
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "rule",
+      "track": 3,
+      "src": "rule_solid",
+      "rect": [
+        116,
+        408,
+        1368,
+        2
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l1_a",
+      "track": 4,
+      "src": "t_l1_a",
+      "rect": [
+        116,
+        468,
+        42,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l1_s1_bg",
+      "track": 5,
+      "src": "stamp_solid",
+      "rect": [
+        164,
+        470,
+        356,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l1_s1_txt",
+      "track": 6,
+      "src": "t_l1_s1",
+      "rect": [
+        164,
+        470,
+        356,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l1_b",
+      "track": 7,
+      "src": "t_l1_b",
+      "rect": [
+        538,
+        468,
+        620,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s1_bg",
+      "track": 8,
+      "src": "stamp_solid",
+      "rect": [
+        116,
+        560,
+        240,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s1_txt",
+      "track": 9,
+      "src": "t_l2_s1",
+      "rect": [
+        116,
+        560,
+        240,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_a",
+      "track": 10,
+      "src": "t_l2_a",
+      "rect": [
+        374,
+        558,
+        120,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s2_bg",
+      "track": 11,
+      "src": "stamp_solid",
+      "rect": [
+        504,
+        560,
+        336,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s2_txt",
+      "track": 12,
+      "src": "t_l2_s2",
+      "rect": [
+        504,
+        560,
+        336,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_b",
+      "track": 13,
+      "src": "t_l2_b",
+      "rect": [
+        858,
+        558,
+        96,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s3_bg",
+      "track": 14,
+      "src": "stamp_solid",
+      "rect": [
+        964,
+        560,
+        312,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_s3_txt",
+      "track": 15,
+      "src": "t_l2_s3",
+      "rect": [
+        964,
+        560,
+        312,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l2_c",
+      "track": 16,
+      "src": "t_dot",
+      "rect": [
+        1284,
+        558,
+        36,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l3_a",
+      "track": 17,
+      "src": "t_l3_a",
+      "rect": [
+        116,
+        650,
+        626,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l3_s1_bg",
+      "track": 18,
+      "src": "stamp_solid",
+      "rect": [
+        758,
+        652,
+        434,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l3_s1_txt",
+      "track": 19,
+      "src": "t_l3_s1",
+      "rect": [
+        758,
+        652,
+        434,
+        54
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "l3_b",
+      "track": 20,
+      "src": "t_dot",
+      "rect": [
+        1200,
+        650,
+        36,
+        58
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "grain",
+      "track": 21,
+      "src": "adj_grain",
+      "at": 0,
+      "duration": 2,
+      "effects": [
+        {
+          "type": "film_grain",
+          "amount": 0.28,
+          "size": 1.4,
+          "seed": 11
+        }
+      ],
+      "in": 0
+    }
+  ]
+}

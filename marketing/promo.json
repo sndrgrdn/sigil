@@ -1,0 +1,328 @@
+{
+  "version": 1,
+  "rate": "60/1",
+  "size": [1920, 1080],
+  "media": {
+    "emblem_angled": "../build/marketing/sigil-emblem-angled.png",
+    "emblem_front": "../build/marketing/sigil-emblem-3d.png",
+    "ui_root": "../docs/assets/screenshots/root.png",
+    "ui_results": "../docs/assets/screenshots/results.png",
+    "ui_calc": "../docs/assets/screenshots/calc.png",
+    "ui_actions": "../docs/assets/screenshots/actions.png",
+    "bg_solid": { "type": "solid", "color": "#090909" },
+    "glow_solid": { "type": "solid", "color": "#DC1F3A", "radius": 280 },
+    "rule_solid": { "type": "solid", "color": "#5C121D" },
+    "stamp_solid": { "type": "solid", "color": "#DC1F3A", "radius": 4 },
+    "adj_grain": { "type": "adjustment" },
+    "t_eyebrow": {
+      "type": "text",
+      "text": "SIGIL  //  MACOS LAUNCHER  //  ZERO UNSAFE",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 20,
+      "color": "#686868",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_wordmark_anim": {
+      "type": "text",
+      "text": "SIGIL",
+      "font": "../Resources/Fonts/anton.ttf",
+      "size": 268,
+      "color": "#DC1F3A",
+      "align": "left",
+      "valign": "center",
+      "animator": {
+        "ty": 38,
+        "opacity": 0,
+        "selector": {
+          "shape": "ramp_up",
+          "end": 0.45,
+          "offset": [
+            { "at": 6, "value": -0.45 },
+            { "at": 36, "value": 1.0 }
+          ]
+        }
+      }
+    },
+    "t_prefix": { "type": "text", "text": "forged in", "font": "../Resources/Fonts/openmono-kinky-400.ttf", "size": 30, "color": "#EDECE7", "align": "left", "valign": "center" },
+    "t_blood": { "type": "text", "text": "BLOOD", "font": "../Resources/Fonts/openmono-brand-700.ttf", "size": 28, "color": "#090909", "align": "center", "valign": "center" },
+    "t_suffix": { "type": "text", "text": ".  native Metal.  zero bloat.", "font": "../Resources/Fonts/openmono-kinky-400.ttf", "size": 30, "color": "#EDECE7", "align": "left", "valign": "center" },
+    "t_act2_eye": { "type": "text", "text": "CMD+SPACE  //  SINGLE-FRAME METAL UI", "font": "../Resources/Fonts/openmono-kinky-400.ttf", "size": 22, "color": "#9B9A96", "align": "center", "valign": "center" },
+    "t_act2_calc": { "type": "text", "text": "EXACT DECIMAL + RATIONAL + TZIF + ECB", "font": "../Resources/Fonts/openmono-kinky-400.ttf", "size": 22, "color": "#9B9A96", "align": "center", "valign": "center" },
+    "t_outro_wordmark": { "type": "text", "text": "SIGIL", "font": "../Resources/Fonts/anton.ttf", "size": 210, "color": "#DC1F3A", "align": "center", "valign": "center" },
+    "t_outro_sub": { "type": "text", "text": "a bloody fast launcher for macOS", "font": "../Resources/Fonts/openmono-kinky-400.ttf", "size": 32, "color": "#EDECE7", "align": "center", "valign": "center" },
+    "t_outro_url": { "type": "text", "text": "github.com/sndrgrdn/sigil", "font": "../Resources/Fonts/openmono-brand-700.ttf", "size": 26, "color": "#090909", "align": "center", "valign": "center" }
+  },
+  "clips": [
+    { "id": "bg", "track": 0, "src": "bg_solid", "at": 0, "in": 0, "duration": 360 },
+
+    {
+      "id": "act1_glow",
+      "track": 1,
+      "src": "glow_solid",
+      "rect": [220, 260, 560, 560],
+      "opacity": 0.11,
+      "at": 0,
+      "in": 0,
+      "duration": 120,
+      "effects": [{ "type": "blur", "radius": 140 }],
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 24, "value": 1 }, { "at": 102, "value": 1 }, { "at": 118, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_emblem",
+      "track": 2,
+      "src": "emblem_angled",
+      "rect": [110, 150, 780, 780],
+      "fit": "contain",
+      "at": 0,
+      "in": 0,
+      "duration": 120,
+      "transform": {
+        "scale_x": [{ "at": 0, "value": 0.88, "ease": "smooth" }, { "at": 34, "value": 1.0 }],
+        "scale_y": [{ "at": 0, "value": 0.88, "ease": "smooth" }, { "at": 34, "value": 1.0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 18, "value": 1 }, { "at": 102, "value": 1 }, { "at": 118, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_eyebrow",
+      "track": 3,
+      "src": "t_eyebrow",
+      "rect": [920, 316, 880, 36],
+      "at": 0,
+      "in": 0,
+      "duration": 120,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 20, "value": 1 }, { "at": 102, "value": 1 }, { "at": 118, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_wordmark",
+      "track": 4,
+      "src": "t_wordmark_anim",
+      "rect": [912, 340, 880, 310],
+      "at": 0,
+      "in": 0,
+      "duration": 120,
+      "transform": {
+        "opacity": [{ "at": 102, "value": 1 }, { "at": 118, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_rule",
+      "track": 5,
+      "src": "rule_solid",
+      "rect": [920, 650, 860, 2],
+      "at": 14,
+      "in": 0,
+      "duration": 106,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }, { "at": 88, "value": 1 }, { "at": 104, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_prefix",
+      "track": 6,
+      "src": "t_prefix",
+      "rect": [920, 692, 186, 48],
+      "at": 20,
+      "in": 0,
+      "duration": 100,
+      "transform": {
+        "ty": [{ "at": 0, "value": 16, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }, { "at": 82, "value": 1 }, { "at": 98, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_stamp_bg",
+      "track": 7,
+      "src": "stamp_solid",
+      "rect": [1104, 694, 120, 44],
+      "at": 22,
+      "in": 0,
+      "duration": 98,
+      "transform": {
+        "ty": [{ "at": 0, "value": 16, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }, { "at": 80, "value": 1 }, { "at": 96, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_stamp_txt",
+      "track": 8,
+      "src": "t_blood",
+      "rect": [1104, 694, 120, 44],
+      "at": 22,
+      "in": 0,
+      "duration": 98,
+      "transform": {
+        "ty": [{ "at": 0, "value": 16, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }, { "at": 80, "value": 1 }, { "at": 96, "value": 0 }]
+      }
+    },
+    {
+      "id": "act1_suffix",
+      "track": 9,
+      "src": "t_suffix",
+      "rect": [1228, 692, 620, 48],
+      "at": 24,
+      "in": 0,
+      "duration": 96,
+      "transform": {
+        "ty": [{ "at": 0, "value": 16, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }, { "at": 78, "value": 1 }, { "at": 94, "value": 0 }]
+      }
+    },
+
+    {
+      "id": "act2_eye",
+      "track": 10,
+      "src": "t_act2_eye",
+      "rect": [360, 74, 1200, 42],
+      "at": 120,
+      "in": 0,
+      "duration": 72,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 12, "value": 1 }, { "at": 60, "value": 1 }, { "at": 72, "value": 0 }]
+      }
+    },
+    {
+      "id": "act2_results",
+      "track": 11,
+      "src": "ui_results",
+      "rect": [300, 140, 1320, 864],
+      "fit": "contain",
+      "at": 120,
+      "in": 0,
+      "duration": 72,
+      "effects": [
+        { "type": "drop_shadow", "dx": 0, "dy": 22, "radius": 44, "spread": 0, "tint": [0, 0, 0, 0.72], "opacity": 1.0 }
+      ],
+      "transform": {
+        "ty": [{ "at": 0, "value": 28, "ease": "smooth" }, { "at": 20, "value": 0 }],
+        "scale_x": [{ "at": 0, "value": 0.96, "ease": "smooth" }, { "at": 20, "value": 1.0 }],
+        "scale_y": [{ "at": 0, "value": 0.96, "ease": "smooth" }, { "at": 20, "value": 1.0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 12, "value": 1 }, { "at": 60, "value": 1 }, { "at": 72, "value": 0 }]
+      }
+    },
+
+    {
+      "id": "act2_calc_eye",
+      "track": 12,
+      "src": "t_act2_calc",
+      "rect": [360, 74, 1200, 42],
+      "at": 192,
+      "in": 0,
+      "duration": 72,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 12, "value": 1 }, { "at": 60, "value": 1 }, { "at": 72, "value": 0 }]
+      }
+    },
+    {
+      "id": "act2_calc",
+      "track": 13,
+      "src": "ui_calc",
+      "rect": [300, 140, 1320, 864],
+      "fit": "contain",
+      "at": 192,
+      "in": 0,
+      "duration": 72,
+      "effects": [
+        { "type": "drop_shadow", "dx": 0, "dy": 22, "radius": 44, "spread": 0, "tint": [0, 0, 0, 0.72], "opacity": 1.0 }
+      ],
+      "transform": {
+        "ty": [{ "at": 0, "value": 24, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 12, "value": 1 }, { "at": 60, "value": 1 }, { "at": 72, "value": 0 }]
+      }
+    },
+
+    {
+      "id": "act3_glow",
+      "track": 14,
+      "src": "glow_solid",
+      "rect": [730, 140, 460, 460],
+      "opacity": 0.10,
+      "at": 264,
+      "in": 0,
+      "duration": 96,
+      "effects": [{ "type": "blur", "radius": 120 }],
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 18, "value": 1 }]
+      }
+    },
+    {
+      "id": "act3_emblem",
+      "track": 15,
+      "src": "emblem_front",
+      "rect": [790, 140, 340, 340],
+      "fit": "contain",
+      "at": 264,
+      "in": 0,
+      "duration": 96,
+      "transform": {
+        "scale_x": [{ "at": 0, "value": 0.90, "ease": "smooth" }, { "at": 24, "value": 1.0 }],
+        "scale_y": [{ "at": 0, "value": 0.90, "ease": "smooth" }, { "at": 24, "value": 1.0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }]
+      }
+    },
+    {
+      "id": "act3_wordmark",
+      "track": 16,
+      "src": "t_outro_wordmark",
+      "rect": [460, 470, 1000, 236],
+      "at": 268,
+      "in": 0,
+      "duration": 92,
+      "transform": {
+        "ty": [{ "at": 0, "value": 18, "ease": "smooth" }, { "at": 18, "value": 0 }],
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }]
+      }
+    },
+    {
+      "id": "act3_sub",
+      "track": 17,
+      "src": "t_outro_sub",
+      "rect": [460, 718, 1000, 50],
+      "at": 276,
+      "in": 0,
+      "duration": 84,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }]
+      }
+    },
+    {
+      "id": "act3_url_bg",
+      "track": 18,
+      "src": "stamp_solid",
+      "rect": [710, 804, 500, 52],
+      "at": 284,
+      "in": 0,
+      "duration": 76,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }]
+      }
+    },
+    {
+      "id": "act3_url_txt",
+      "track": 19,
+      "src": "t_outro_url",
+      "rect": [710, 804, 500, 52],
+      "at": 284,
+      "in": 0,
+      "duration": 76,
+      "transform": {
+        "opacity": [{ "at": 0, "value": 0 }, { "at": 14, "value": 1 }]
+      }
+    },
+
+    {
+      "id": "grain",
+      "track": 20,
+      "src": "adj_grain",
+      "at": 0,
+      "in": 0,
+      "duration": 360,
+      "effects": [{ "type": "film_grain", "amount": 0.24, "size": 1.4, "seed": 23 }]
+    }
+  ]
+}

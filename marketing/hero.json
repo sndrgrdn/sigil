@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "rate": "60/1",
+  "size": [
+    1920,
+    1080
+  ],
+  "media": {
+    "emblem": "../build/marketing/sigil-emblem-angled.png",
+    "bg_solid": {
+      "type": "solid",
+      "color": "#090909"
+    },
+    "glow_solid": {
+      "type": "solid",
+      "color": "#DC1F3A",
+      "radius": 280
+    },
+    "rule_solid": {
+      "type": "solid",
+      "color": "#5C121D"
+    },
+    "stamp_solid": {
+      "type": "solid",
+      "color": "#DC1F3A",
+      "radius": 4
+    },
+    "adj_grain": {
+      "type": "adjustment"
+    },
+    "t_eyebrow": {
+      "type": "text",
+      "text": "SIGIL  //  MACOS LAUNCHER  //  ZERO UNSAFE",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 20,
+      "color": "#686868",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_wordmark": {
+      "type": "text",
+      "text": "SIGIL",
+      "font": "../Resources/Fonts/anton.ttf",
+      "size": 268,
+      "color": "#DC1F3A",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_prefix": {
+      "type": "text",
+      "text": "forged in",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 30,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    },
+    "t_blood": {
+      "type": "text",
+      "text": "BLOOD",
+      "font": "../Resources/Fonts/openmono-brand-700.ttf",
+      "size": 28,
+      "color": "#090909",
+      "align": "center",
+      "valign": "center"
+    },
+    "t_suffix": {
+      "type": "text",
+      "text": ".  native Metal.  zero bloat.",
+      "font": "../Resources/Fonts/openmono-kinky-400.ttf",
+      "size": 30,
+      "color": "#EDECE7",
+      "align": "left",
+      "valign": "center"
+    }
+  },
+  "clips": [
+    {
+      "id": "bg",
+      "track": 0,
+      "src": "bg_solid",
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "emblem_glow",
+      "track": 1,
+      "src": "glow_solid",
+      "rect": [
+        220,
+        260,
+        560,
+        560
+      ],
+      "opacity": 0.11,
+      "at": 0,
+      "duration": 2,
+      "effects": [
+        {
+          "type": "blur",
+          "radius": 140
+        }
+      ],
+      "in": 0
+    },
+    {
+      "id": "emblem_3d",
+      "track": 2,
+      "src": "emblem",
+      "rect": [
+        110,
+        150,
+        780,
+        780
+      ],
+      "fit": "contain",
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "eyebrow",
+      "track": 3,
+      "src": "t_eyebrow",
+      "rect": [
+        920,
+        316,
+        880,
+        36
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "wordmark",
+      "track": 4,
+      "src": "t_wordmark",
+      "rect": [
+        912,
+        340,
+        880,
+        310
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "rule",
+      "track": 5,
+      "src": "rule_solid",
+      "rect": [
+        920,
+        650,
+        860,
+        2
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "tag_prefix",
+      "track": 6,
+      "src": "t_prefix",
+      "rect": [
+        920,
+        692,
+        186,
+        48
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "stamp_blood_bg",
+      "track": 7,
+      "src": "stamp_solid",
+      "rect": [
+        1104,
+        694,
+        120,
+        44
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "stamp_blood_txt",
+      "track": 8,
+      "src": "t_blood",
+      "rect": [
+        1104,
+        694,
+        120,
+        44
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "tag_suffix",
+      "track": 9,
+      "src": "t_suffix",
+      "rect": [
+        1228,
+        692,
+        620,
+        48
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "grain",
+      "track": 10,
+      "src": "adj_grain",
+      "at": 0,
+      "duration": 2,
+      "effects": [
+        {
+          "type": "film_grain",
+          "amount": 0.28,
+          "size": 1.4,
+          "seed": 7
+        }
+      ],
+      "in": 0
+    }
+  ]
+}

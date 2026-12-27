@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "rate": "60/1",
+  "size": [
+    1024,
+    1024
+  ],
+  "media": {
+    "emblem": "../build/marketing/sigil-emblem-3d.png",
+    "rim_sq": {
+      "type": "solid",
+      "color": "#5C0D1A",
+      "radius": 204
+    },
+    "body_sq": {
+      "type": "solid",
+      "color": "#0A0A0A",
+      "radius": 200
+    },
+    "inner_glow": {
+      "type": "solid",
+      "color": "#DC1F3A",
+      "radius": 220
+    }
+  },
+  "clips": [
+    {
+      "id": "squircle_rim",
+      "track": 0,
+      "src": "rim_sq",
+      "rect": [
+        80,
+        80,
+        864,
+        864
+      ],
+      "at": 0,
+      "duration": 2,
+      "effects": [
+        {
+          "type": "drop_shadow",
+          "dx": 0,
+          "dy": 16,
+          "radius": 28,
+          "spread": 0,
+          "tint": [
+            0,
+            0,
+            0,
+            0.55
+          ],
+          "opacity": 1.0
+        }
+      ],
+      "in": 0
+    },
+    {
+      "id": "squircle_bg",
+      "track": 1,
+      "src": "body_sq",
+      "rect": [
+        84,
+        84,
+        856,
+        856
+      ],
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    },
+    {
+      "id": "glow_layer",
+      "track": 2,
+      "src": "inner_glow",
+      "rect": [
+        292,
+        292,
+        440,
+        440
+      ],
+      "opacity": 0.14,
+      "at": 0,
+      "duration": 2,
+      "effects": [
+        {
+          "type": "blur",
+          "radius": 96
+        }
+      ],
+      "in": 0
+    },
+    {
+      "id": "emblem_layer",
+      "track": 3,
+      "src": "emblem",
+      "rect": [
+        122,
+        122,
+        780,
+        780
+      ],
+      "fit": "contain",
+      "at": 0,
+      "duration": 2,
+      "in": 0
+    }
+  ]
+}

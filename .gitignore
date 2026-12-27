@@ -1,5 +1,6 @@
 /build/
 /dist/
+/marketing/*.mp4
 .DS_Store
 
 # Blood toolchain
