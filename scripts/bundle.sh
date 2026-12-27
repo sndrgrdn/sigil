@@ -13,7 +13,7 @@ for arg in "$@"; do
 done
 
 BLOOD_CPU="${BLOOD_CPU:-apple-m1}"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 BUILD="${BUILD:-1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 BUILD_DIR="${ROOT_DIR}/build"
