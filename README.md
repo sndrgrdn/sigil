@@ -42,7 +42,14 @@ Sigil requires macOS 15 or later on Apple Silicon (`arm64`).
 
 ## Install
 
-### Download a release (recommended)
+### Homebrew (recommended)
+
+```sh
+brew install --cask sndrgrdn/tap/sigil
+open -a Sigil
+```
+
+### Direct download
 
 Download `Sigil-0.1.0.zip` from [GitHub Releases](https://github.com/sndrgrdn/sigil/releases/latest), unzip it, and drag `Sigil.app` into `/Applications`. Release builds are signed with Developer ID and notarized by Apple.
 

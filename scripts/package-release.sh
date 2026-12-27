@@ -17,7 +17,7 @@ VERSION="${version}" BUILD="${build_num}" SIGN_IDENTITY="${identity}" ./scripts/
 codesign --verify --deep --strict "${APP}"
 
 mkdir -p dist
-rm -f dist/Sigil-*.zip dist/Sigil-*.zip.sha256
+rm -f dist/Sigil-*.zip dist/Sigil-*.zip.sha256 dist/sigil.rb
 tmp="$(mktemp -d)"
 trap 'rm -rf "${tmp}"' EXIT
 
@@ -36,6 +36,8 @@ xcrun stapler validate "${APP}"
 
 ditto -c -k --keepParent "${APP}" "dist/${zip}"
 (cd dist && shasum -a 256 "${zip}" >"${zip}.sha256")
+sed -e "s/@VERSION@/${version}/" -e "s/@SHA256@/$(cut -d ' ' -f 1 "dist/${zip}.sha256")/" scripts/sigil.rb.template >dist/sigil.rb
+! grep -q '@[A-Z0-9_]*@' dist/sigil.rb || { echo "dist/sigil.rb has an unfilled placeholder" >&2; exit 1; }
 
 echo "==> Verifying shipping zip dist/${zip}"
 ditto -x -k "dist/${zip}" "${tmp}/unpacked"
