@@ -103,6 +103,24 @@ test "launcher action panel, confirm hide, undo toast, scope cycle, history, and
     assert !launcher.personalization.is_hidden("app:com.apple.Safari")
     assert undo_fx.len() >= 1u64
 
+    launcher.toast = .Some(ToastState {
+        message: "Hyper Key needs Accessibility",
+        kind: .Error,
+        undo: .Some(.OpenAccessibilitySettings),
+    })
+    let grant_fx = launcher.step(.UndoToast, 1_600i64)
+    let opened_ax = for i in 0u64..grant_fx.len() {
+        if grant_fx.get_view(i) is .Some(.RunSystemAction { action: .OpenAccessibilitySettings }) {
+            break true
+        }
+    } else {
+        false
+    }
+    assert opened_ax
+    assert !launcher.open
+    assert launcher.toast is .Some(ts) && ts.undo is .Some(.OpenAccessibilitySettings)
+    let _ = launcher.step(.Open { prev_pid: 0i32 }, 1_700i64)
+
     let _ = launcher.step(.QueryChanged { query: "google" }, 0i64)
     let _ = launcher.step(.EnterArgPill, 0i64)
     assert launcher.arg_pill.is_some()

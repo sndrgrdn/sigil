@@ -181,6 +181,9 @@ uint8_t sigil_mac_run_system_action(uint32_t action_code) {
                 return sigil_open_settings_url(@"x-apple.systempreferences:com.apple.Keyboard-Settings.extension");
             case 14u:
                 return sigil_open_settings_url(@"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension");
+            case 15u:
+                (void)sigil_mac_accessibility_trusted(1u);
+                return sigil_open_settings_url(@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
             default:
                 return 0u;
         }

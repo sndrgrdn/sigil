@@ -119,6 +119,7 @@ pub fn system_action_for_id(id: str) -> Option<SystemActionId> {
         "sys:open_display_settings" => .Some(.OpenDisplaySettings),
         "sys:open_keyboard_settings" => .Some(.OpenKeyboardSettings),
         "sys:open_privacy_settings" => .Some(.OpenPrivacySettings),
+        "sys:open_accessibility_settings" => .Some(.OpenAccessibilitySettings),
         _ => .None,
     }
 }
@@ -165,6 +166,7 @@ pub fn builtin_items() -> Vec<CatalogItem> {
         CatalogItem.system_action("sys:open_display_settings", "Display Settings", "System // Settings"),
         CatalogItem.system_action("sys:open_keyboard_settings", "Keyboard Settings", "System // Settings"),
         CatalogItem.system_action("sys:open_privacy_settings", "Privacy & Security", "System // Settings"),
+        CatalogItem.system_action("sys:open_accessibility_settings", "Accessibility Settings", "System // Privacy & Security"),
         CatalogItem.builtin_command("cmd:emoji_picker", "Emoji & Symbols", "Emoji // Picker"),
     ]
 }

@@ -380,6 +380,30 @@ priv fn register_toggle_hotkey(mut sh: ui.Window) -> bool needs { ui.WindowHost 
     sh.register_hotkey(HOTKEY_TOGGLE_ID, HOTKEY_SPACE_CODE, ui.Mods { cmd: true })
 }
 
+priv fn compiled_app_shortcuts() -> Vec<sigil.core.AppShortcut> {
+    [
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_RETURN, modifiers: sigil.core.MOD_HYPER, bundle_id: "com.superlogical.rex" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_BACKSLASH, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "com.1password.1password" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_A, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "com.ampcode.amp.macos" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_B, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "com.anysphere.sand" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_E, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "net.imput.helium.app.fmgjjmmmlfnkbppncabfkddbjimcfncm" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_G, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "com.github.GitHubClient" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_M, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "com.apple.Music" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_RETURN, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "net.imput.helium" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_X, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "net.imput.helium.app.lodlkdfmihgonocnmddehnfgiljnadcf" },
+        sigil.core.AppShortcut { keycode: sigil.core.KEY_Y, modifiers: sigil.core.MOD_HYPER_SHIFT, bundle_id: "net.imput.helium.app.agimnkijcaahngcdmfeangaknmldooml" },
+    ]
+}
+
+priv fn setup_hyperkey() -> bool needs { sigil.macos.MacHyperKey } {
+    sigil.macos.clear_app_shortcuts()
+    let shortcuts = compiled_app_shortcuts()
+    for i in 0u64..shortcuts.len() {
+        let _ = sigil.macos.register_app_shortcut(shortcuts[i])
+    }
+    sigil.macos.start_hyperkey()
+}
+
 priv fn rebuild_catalog(cached_apps: [sigil.core.CatalogItem]) -> Vec<sigil.core.CatalogItem> {
     let builtins = sigil.core.builtin_items()
     let items: Vec<sigil.core.CatalogItem> = Vec.with_capacity(cached_apps.len() + builtins.len())
@@ -1115,6 +1139,18 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
             undo: .None,
         })
     }
+    let hyper_active = setup_hyperkey()
+    defer sigil.macos.stop_hyperkey()
+    if !hyper_active {
+        std.sys.Stdio.eprintln("sigil: Hyper Key tap unavailable (Accessibility permission required)")
+        if launcher.toast.is_none() {
+            launcher.toast = .Some(sigil.core.ToastState {
+                message: "Hyper Key needs Accessibility",
+                kind: .Error,
+                undo: .Some(.OpenAccessibilitySettings),
+            })
+        }
+    }
 
     let state = AppState.new(move launcher, theme, fonts)
     state.current_h = init_h
@@ -1171,6 +1207,15 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
             if tick_ms - last_poll_ms >= POLL_INTERVAL_MS || n == 0u64 {
                 last_poll_ms = tick_ms
                 state.launcher.set_now_unix_secs(tick_ms / 1_000i64)
+                if !sigil.macos.hyperkey_is_active() && sigil.macos.accessibility_trusted(false) {
+                    if sigil.macos.start_hyperkey() {
+                        std.sys.Stdio.eprintln("sigil: Hyper Key tap active")
+                        if state.launcher.toast is .Some(ts) && ts.undo is .Some(.OpenAccessibilitySettings) {
+                            state.launcher.toast = .None
+                            scene.invalidate()
+                        }
+                    }
+                }
                 let cur_pref = sigil.macos.appearance()
                 if cur_pref != prev_pref {
                     prev_pref = cur_pref

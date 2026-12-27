@@ -1116,9 +1116,13 @@ priv fn sigil_draw(s: AppState, mut v: ui.View<sigil.core.Input>) {
                     if s.launcher.toast is .Some(ts) {
                         let t_st = if ts.kind is .Error { toast_err_st } else { toast_info_st }
                         v.text("toast_msg", ts.message, t_st)
-                        if ts.undo.is_some() {
+                        if ts.undo is .Some(action) {
+                            let hint_label = match action {
+                                .UnhideEntry { .. } => "Undo",
+                                .OpenAccessibilitySettings => "Grant",
+                            }
                             v.row("toast_undo", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                                draw_footer_hint(mut v, FooterHint { key: "kc_undo", label: "Undo", k1: "⌃", k2: "T" }, t, f)
+                                draw_footer_hint(mut v, FooterHint { key: "kc_undo", label: hint_label, k1: "⌃", k2: "T" }, t, f)
                             }
                             v.on_click(.UndoToast)
                         }

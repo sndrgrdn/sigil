@@ -1069,15 +1069,23 @@ pub fn Launcher.step(mut l: Launcher, move input: Input, now_ms: i64) -> Vec<Eff
         .UndoToast => {
             let cur_toast = std.mem.take(mut l.toast)
             if cur_toast is .Some(ts) {
-                if ts.undo is .Some(.UnhideEntry { entry_id, title }) {
-                    let pref = l.personalization.set_hidden(entry_id, false)
-                    effects.push(.SaveEntryPref { pref: pref })
-                    refresh_search(mut l, false)
-                    l.toast = .Some(ToastState {
-                        message: "RESTORED: $title",
-                        kind: .Info,
-                        undo: .None,
-                    })
+                match ts.undo {
+                    .Some(.UnhideEntry { entry_id, title }) => {
+                        let pref = l.personalization.set_hidden(entry_id, false)
+                        effects.push(.SaveEntryPref { pref: pref })
+                        refresh_search(mut l, false)
+                        l.toast = .Some(ToastState {
+                            message: "RESTORED: $title",
+                            kind: .Info,
+                            undo: .None,
+                        })
+                    }
+                    .Some(.OpenAccessibilitySettings) => {
+                        effects.push(.RunSystemAction { action: .OpenAccessibilitySettings })
+                        close_with_restore(mut l, 0i32, mut effects)
+                        l.toast = .Some(ts)
+                    }
+                    .None => {}
                 }
             }
         }
