@@ -1,0 +1,35 @@
+namespace sigil.macos
+
+pub shareable extern service MacHyperKey {
+    fn accessibility_trusted(prompt: u8) -> u8 = "sigil_mac_accessibility_trusted"
+    fn clear_shortcuts() = "sigil_mac_hyperkey_clear_shortcuts"
+    fn register_shortcut(keycode: u16, modifiers: u8, @ptr bundle: [u8], bundle_len: u64) -> u8 = "sigil_mac_hyperkey_register"
+    fn start() -> u8 = "sigil_mac_hyperkey_start"
+    fn stop() = "sigil_mac_hyperkey_stop"
+    fn is_active() -> u8 = "sigil_mac_hyperkey_is_active"
+}
+
+pub fn accessibility_trusted(prompt: bool) -> bool needs { MacHyperKey } {
+    MacHyperKey.accessibility_trusted(if prompt { 1u8 } else { 0u8 }) != 0u8
+}
+
+pub fn clear_app_shortcuts() needs { MacHyperKey } {
+    MacHyperKey.clear_shortcuts()
+}
+
+pub fn register_app_shortcut(shortcut: sigil.core.AppShortcut) -> bool needs { MacHyperKey } {
+    let bb: [u8] = shortcut.bundle_id
+    MacHyperKey.register_shortcut(shortcut.keycode, shortcut.modifiers, bb, bb.len()) != 0u8
+}
+
+pub fn start_hyperkey() -> bool needs { MacHyperKey } {
+    MacHyperKey.start() != 0u8
+}
+
+pub fn stop_hyperkey() needs { MacHyperKey } {
+    MacHyperKey.stop()
+}
+
+pub fn hyperkey_is_active() -> bool needs { MacHyperKey } {
+    MacHyperKey.is_active() != 0u8
+}

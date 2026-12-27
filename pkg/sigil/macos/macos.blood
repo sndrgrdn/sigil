@@ -4,6 +4,7 @@ pub bundle MacBridges = {
     MacSys,
     MacApps,
     MacClip,
+    MacHyperKey,
 }
 
 @derive(Copy, Eq)

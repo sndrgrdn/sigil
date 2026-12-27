@@ -64,3 +64,15 @@ uint64_t sigil_mac_draw_app_icon(
 
 uint8_t sigil_mac_clip_write_text(const uint8_t *ptr, uint64_t len);
 uint8_t sigil_mac_clip_send_cmd_v(int32_t target_pid);
+
+uint8_t sigil_mac_accessibility_trusted(uint8_t prompt);
+void sigil_mac_hyperkey_clear_shortcuts(void);
+uint8_t sigil_mac_hyperkey_register(
+    uint16_t keycode,
+    uint8_t modifiers,
+    const uint8_t *bundle_ptr,
+    uint64_t bundle_len
+);
+uint8_t sigil_mac_hyperkey_start(void);
+void sigil_mac_hyperkey_stop(void);
+uint8_t sigil_mac_hyperkey_is_active(void);

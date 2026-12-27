@@ -1,0 +1,21 @@
+namespace sigil.core
+
+pub const MOD_NONE: u8 = 0u8
+pub const MOD_HYPER: u8 = 7u8
+pub const MOD_HYPER_SHIFT: u8 = 15u8
+
+pub const KEY_A: u16 = 0x00u16
+pub const KEY_G: u16 = 0x05u16
+pub const KEY_X: u16 = 0x07u16
+pub const KEY_B: u16 = 0x0bu16
+pub const KEY_E: u16 = 0x0eu16
+pub const KEY_Y: u16 = 0x10u16
+pub const KEY_RETURN: u16 = 0x24u16
+pub const KEY_BACKSLASH: u16 = 0x2au16
+pub const KEY_M: u16 = 0x2eu16
+
+pub struct AppShortcut {
+    pub keycode: u16
+    pub modifiers: u8
+    pub bundle_id: str
+}

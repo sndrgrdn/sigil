@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -110,6 +111,9 @@ static void add_app_bundle(
     NSString *bundle_id = @"";
     if (info != nil && [info[@"CFBundleIdentifier"] isKindOfClass:[NSString class]]) {
         bundle_id = info[@"CFBundleIdentifier"];
+    }
+    if ([bundle_id isEqualToString:@"com.sndrgrdn.sigil"]) {
+        return;
     }
     [seen_paths addObject:canon];
 
@@ -272,6 +276,57 @@ static void ax_raise_first_window(pid_t pid) {
     CFRelease(app_el);
 }
 
+static bool sigil_has_onscreen_layer0_window(pid_t pid) {
+    CGWindowListOption opts = kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements;
+    CFArrayRef list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID);
+    if (list == NULL) {
+        return false;
+    }
+    bool found = false;
+    CFIndex count = CFArrayGetCount(list);
+    for (CFIndex i = 0; i < count; i++) {
+        CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(list, i);
+        if (dict == NULL || CFGetTypeID(dict) != CFDictionaryGetTypeID()) {
+            continue;
+        }
+        CFNumberRef pid_num = (CFNumberRef)CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+        CFNumberRef layer_num = (CFNumberRef)CFDictionaryGetValue(dict, kCGWindowLayer);
+        int64_t owner_pid = 0;
+        int64_t layer = -1;
+        if (pid_num != NULL && CFGetTypeID(pid_num) == CFNumberGetTypeID()
+            && layer_num != NULL && CFGetTypeID(layer_num) == CFNumberGetTypeID()
+            && CFNumberGetValue(pid_num, kCFNumberSInt64Type, &owner_pid)
+            && CFNumberGetValue(layer_num, kCFNumberSInt64Type, &layer)
+            && owner_pid == (int64_t)pid && layer == 0) {
+            found = true;
+            break;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
+static uint8_t sigil_open_app_url(NSURL *url, uint8_t new_instance) {
+    if (url == nil) {
+        return 0u;
+    }
+    NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
+    cfg.activates = YES;
+    cfg.createsNewApplicationInstance = (new_instance != 0u);
+    BOOL raise_win = (new_instance == 0u);
+    [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
+                                          configuration:cfg
+                                      completionHandler:^(NSRunningApplication *app, NSError *err) {
+        if (raise_win && err == nil && app != nil && !app.terminated) {
+            pid_t pid = app.processIdentifier;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                ax_raise_first_window(pid);
+            });
+        }
+    }];
+    return 1u;
+}
+
 uint8_t sigil_mac_launch_or_focus(
     const uint8_t *path_ptr,
     uint64_t path_len,
@@ -286,35 +341,46 @@ uint8_t sigil_mac_launch_or_focus(
         if (path.length > 0u) {
             NSURL *url = [NSURL fileURLWithPath:path];
             if (url != nil) {
-                NSWorkspaceOpenConfiguration *cfg = [NSWorkspaceOpenConfiguration configuration];
-                cfg.activates = YES;
-                cfg.createsNewApplicationInstance = (new_instance != 0u);
-                BOOL raise_win = (new_instance == 0u);
-                [[NSWorkspace sharedWorkspace] openApplicationAtURL:url
-                                                      configuration:cfg
-                                                  completionHandler:^(NSRunningApplication *app, NSError *err) {
-                    if (raise_win && err == nil && app != nil && !app.terminated) {
-                        pid_t pid = app.processIdentifier;
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            ax_raise_first_window(pid);
-                        });
-                    }
-                }];
-                return 1u;
+                return sigil_open_app_url(url, new_instance);
             }
         }
 
-        if (new_instance == 0u && bundle_id.length > 0u) {
-            NSArray<NSRunningApplication *> *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle_id];
-            for (NSRunningApplication *app in running) {
-                if (app.terminated) {
-                    continue;
+        if (bundle_id.length > 0u) {
+            NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+            NSURL *url = nil;
+            NSRunningApplication *target = nil;
+            if (new_instance == 0u) {
+                for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle_id]) {
+                    if (app.terminated) {
+                        continue;
+                    }
+                    if (app.active) {
+                        target = app;
+                        break;
+                    }
+                    if (target == nil) {
+                        target = app;
+                    }
                 }
-                BOOL ok = [app activateWithOptions:0];
-                if (ok) {
-                    ax_raise_first_window(app.processIdentifier);
-                    return 1u;
+                if (target != nil) {
+                    if (target.active && !target.hidden && sigil_has_onscreen_layer0_window(target.processIdentifier)) {
+                        return 1u;
+                    }
+                    if (target.hidden) {
+                        (void)[target unhide];
+                    }
+                    url = target.bundleURL;
                 }
+            }
+            if (url == nil) {
+                url = [ws URLForApplicationWithBundleIdentifier:bundle_id];
+            }
+            if (url != nil) {
+                return sigil_open_app_url(url, new_instance);
+            }
+            if (target != nil && [target activateWithOptions:0]) {
+                ax_raise_first_window(target.processIdentifier);
+                return 1u;
             }
         }
 

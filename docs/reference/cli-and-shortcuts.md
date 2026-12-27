@@ -2,11 +2,24 @@
 
 Reference for Sigil's compiled-in keyboard bindings, command-line options, built-in entries, SQLite tables, and filesystem locations.
 
-## Global hotkey
+## Global hotkey and Hyper Key
 
 | Shortcut | Action |
 | --- | --- |
 | `Cmd+Space` | Toggle Sigil panel visibility on the active display under the pointer |
+| `Caps Lock` (hold) | Remapped to `F18` via IOKit `UserKeyMapping` and translated to `Ctrl+Opt+Cmd` (`Hyper`, leaving `Shift` independent) |
+| `Hyper+Return` | Launch or focus Rex (`com.superlogical.rex`) |
+| `Hyper+Shift+\` | Launch or focus 1Password (`com.1password.1password`) |
+| `Hyper+Shift+A` | Launch or focus Amp (`com.ampcode.amp.macos`) |
+| `Hyper+Shift+B` | Launch or focus Sand (`com.anysphere.sand`) |
+| `Hyper+Shift+E` | Launch or focus Helium PWA (`net.imput.helium.app.fmgjjmmmlfnkbppncabfkddbjimcfncm`) |
+| `Hyper+Shift+G` | Launch or focus GitHub Desktop (`com.github.GitHubClient`) |
+| `Hyper+Shift+M` | Launch or focus Apple Music (`com.apple.Music`) |
+| `Hyper+Shift+Return` | Launch or focus Helium (`net.imput.helium`) |
+| `Hyper+Shift+X` | Launch or focus Helium PWA (`net.imput.helium.app.lodlkdfmihgonocnmddehnfgiljnadcf`) |
+| `Hyper+Shift+Y` | Launch or focus Helium PWA (`net.imput.helium.app.agimnkijcaahngcdmfeangaknmldooml`) |
+
+Hyper Key and direct app-launch shortcuts require macOS Accessibility permission for `Sigil.app`. `Cmd+Space` continues to work independently via Carbon hotkey registration.
 
 ## Root search shortcuts
 

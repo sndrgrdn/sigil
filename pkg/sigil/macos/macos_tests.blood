@@ -48,3 +48,34 @@ test "scan_applications discovers macOS app bundles" {
         assert icon_opt is .Some(ic) && ic.side == 44u64 && ic.rgba.len() == 44u64 * 44u64 * 4u64
     }
 }
+
+test "hyperkey shortcut registration validates modifiers and stops cleanly" {
+    provide { MacHyperKey } {
+        clear_app_shortcuts()
+        assert !hyperkey_is_active()
+        assert !register_app_shortcut(sigil.core.AppShortcut {
+            keycode: sigil.core.KEY_RETURN,
+            modifiers: sigil.core.MOD_NONE,
+            bundle_id: "com.superlogical.rex",
+        })
+        assert !register_app_shortcut(sigil.core.AppShortcut {
+            keycode: sigil.core.KEY_RETURN,
+            modifiers: sigil.core.MOD_HYPER,
+            bundle_id: "",
+        })
+        assert register_app_shortcut(sigil.core.AppShortcut {
+            keycode: sigil.core.KEY_RETURN,
+            modifiers: sigil.core.MOD_HYPER,
+            bundle_id: "com.superlogical.rex",
+        })
+        assert register_app_shortcut(sigil.core.AppShortcut {
+            keycode: sigil.core.KEY_RETURN,
+            modifiers: sigil.core.MOD_HYPER_SHIFT,
+            bundle_id: "net.imput.helium",
+        })
+        clear_app_shortcuts()
+        stop_hyperkey()
+        assert !hyperkey_is_active()
+        let _ = accessibility_trusted(false)
+    }
+}

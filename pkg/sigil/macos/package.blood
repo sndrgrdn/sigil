@@ -16,6 +16,7 @@ Package {
                 "native/sigil_apps.m",
                 "native/sigil_actions.m",
                 "native/sigil_clipboard.m",
+                "native/sigil_hyperkey.m",
             ]
             c_flags: ["-std=c23", "-Wall", "-Wextra", "-Wshadow", "-fobjc-arc", "-Werror"]
             frameworks: [
