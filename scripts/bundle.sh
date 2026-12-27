@@ -13,11 +13,14 @@ for arg in "$@"; do
 done
 
 BLOOD_CPU="${BLOOD_CPU:-apple-m1}"
+VERSION="${VERSION:-0.1.0}"
+BUILD="${BUILD:-1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 BUILD_DIR="${ROOT_DIR}/build"
 APP_OUT="${BUILD_DIR}/Sigil.app"
 APP_STAGE="${BUILD_DIR}/Sigil.app.staging"
 BIN_OUT="${BUILD_DIR}/sigil-release"
+ENTITLEMENTS="${ROOT_DIR}/Resources/Sigil.entitlements"
 
 mkdir -p "${BUILD_DIR}"
 
@@ -36,11 +39,11 @@ if [ "${USE_PGO}" -eq 1 ]; then
 
     echo "pgo: collecting representative workload profile"
     "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --screenshot "${BUILD_DIR}/pgo-root.png"
+    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --query "s" --screenshot "${BUILD_DIR}/pgo-results.png"
     "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --query "100 km in mi" --screenshot "${BUILD_DIR}/pgo-calc.png"
-    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --clipboard-history --clip-select 1 --screenshot "${BUILD_DIR}/pgo-clip.png"
+    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --query "s" --actions --screenshot "${BUILD_DIR}/pgo-actions.png"
     "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --emoji-picker --screenshot "${BUILD_DIR}/pgo-emoji.png"
-    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --theme-switcher --screenshot "${BUILD_DIR}/pgo-themes.png"
-    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --settings --screenshot "${BUILD_DIR}/pgo-settings.png"
+    "${BUILD_DIR}/sigil-pgo-gen" --seed-demo --calc-history --screenshot "${BUILD_DIR}/pgo-calc-history.png"
     "${BUILD_DIR}/sigil-pgo-gen" --bench-open
 
     shopt -s nullglob
@@ -74,7 +77,7 @@ chmod 755 "${APP_STAGE}/Contents/MacOS/Sigil"
 cp -R "${ROOT_DIR}/Resources/Fonts/"* "${APP_STAGE}/Contents/Resources/Fonts/"
 cp "${ROOT_DIR}/Resources/Sigil.icns" "${APP_STAGE}/Contents/Resources/Sigil.icns"
 
-cat > "${APP_STAGE}/Contents/Info.plist" <<'PLIST'
+cat > "${APP_STAGE}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -94,13 +97,15 @@ cat > "${APP_STAGE}/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Sigil uses System Events when you trigger Toggle Dark Mode.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
@@ -114,7 +119,13 @@ cat > "${APP_STAGE}/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_STAGE}"
+if [ "${SIGN_IDENTITY}" = "-" ]; then
+    codesign --force --deep --sign - "${APP_STAGE}"
+else
+    codesign --force --deep --options runtime --timestamp \
+        --entitlements "${ENTITLEMENTS}" \
+        --sign "${SIGN_IDENTITY}" "${APP_STAGE}"
+fi
 codesign --verify --deep --strict "${APP_STAGE}"
 
 rm -rf "${APP_OUT}"

@@ -81,4 +81,7 @@ golden-check:
     ./build/Sigil.app/Contents/MacOS/Sigil --diff-png tests/goldens/emoji.png build/goldens-actual/emoji.png
     ./build/Sigil.app/Contents/MacOS/Sigil --diff-png tests/goldens/results.png build/goldens-actual/results.png
 
+package-release version:
+    ./scripts/package-release.sh {{version}}
+
 release-gates: verify asan-macos ubsan-macos lockdep-test guard-test bench bundle-pgo golden-check
