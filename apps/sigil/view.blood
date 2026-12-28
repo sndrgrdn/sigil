@@ -10,6 +10,7 @@ pub struct AppState {
     pub pending_effects: Vec<sigil.core.Effect>
     pub app_icons: std.Map<str, ui.ImageId>
     pub app_icon_scale: f32
+    pub app_icons_dirty: bool
     pub vertical_position: f32
     pub headless: bool
     pub drag_active: bool
@@ -35,6 +36,7 @@ pub fn AppState.new(
         pending_effects: [],
         app_icons: std.Map.new<str, ui.ImageId>(),
         app_icon_scale: 0.0,
+        app_icons_dirty: false,
         vertical_position: sigil.core.DEFAULT_VERTICAL_POSITION,
         headless: false,
         drag_active: false,

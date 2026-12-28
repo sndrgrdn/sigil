@@ -22,6 +22,7 @@ float sigil_mac_mouse_screen_y(void);
 void sigil_mac_style_panel_border(uint32_t rim_rgb, float rim_alpha, float corner_radius);
 
 uint64_t sigil_mac_scan_apps_snapshot(void);
+uint64_t sigil_mac_scan_apps_snapshot_in(const uint8_t *dirs_ptr, uint64_t dirs_len);
 uint32_t sigil_mac_scan_apps_len(uint64_t handle);
 uint8_t sigil_mac_scan_apps_get(
     uint64_t handle,
@@ -37,6 +38,10 @@ uint8_t sigil_mac_scan_apps_get(
     uint64_t *out_bundle_len
 );
 void sigil_mac_scan_apps_free(uint64_t handle);
+
+uint64_t sigil_mac_apps_watcher_open(const uint8_t *dirs_ptr, uint64_t dirs_len);
+uint64_t sigil_mac_apps_watcher_generation(uint64_t handle);
+void sigil_mac_apps_watcher_close(uint64_t handle);
 
 uint8_t sigil_mac_launch_or_focus(
     const uint8_t *path_ptr,

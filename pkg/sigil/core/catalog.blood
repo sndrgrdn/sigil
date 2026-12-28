@@ -33,6 +33,27 @@ pub fn Catalog.get_view(c: Catalog, index: u64) -> Option<CatalogItem.SoA.Ref> {
     c.items.get_view(index)
 }
 
+pub fn Catalog.matches_items(c: Catalog, items: [CatalogItem]) -> bool {
+    let n = items.len()
+    if c.len() != n {
+        return false
+    }
+    let v = c.items.view_of()
+    for i in 0u64..n {
+        let it = items[i]
+        if v.kind[i] != it.kind
+            || v.priority[i] != it.priority
+            || v.id[i] != it.id
+            || v.title[i] != it.title
+            || v.path[i] != it.path
+            || v.bundle_id[i] != it.bundle_id
+        {
+            return false
+        }
+    }
+    true
+}
+
 pub fn CatalogItem.application(title: str, path: str, bundle_id: str) -> CatalogItem {
     let id_str = if !bundle_id.is_empty() {
         "app:$bundle_id"

@@ -43,6 +43,14 @@ test "scan_applications discovers macOS app bundles" {
             false
         }
         assert found_finder
+        let found_terminal = for i in 0u64..apps.len() {
+            if apps[i].bundle_id == "com.apple.Terminal" {
+                break true
+            }
+        } else {
+            false
+        }
+        assert found_terminal
         let _ = running_app_bundle_ids()
         let icon_opt = draw_app_icon("/System/Library/CoreServices/Finder.app", 22.0, 2.0)
         assert icon_opt is .Some(ic) && ic.side == 44u64 && ic.rgba.len() == 44u64 * 44u64 * 4u64
@@ -77,5 +85,101 @@ test "hyperkey shortcut registration validates modifiers and stops cleanly" {
         stop_hyperkey()
         assert !hyperkey_is_active()
         let _ = accessibility_trusted(false)
+    }
+}
+
+priv fn wait_watcher_generation(w: AppWatcher, prev_gen: u64) -> u64 needs { MacApps, std.sys.Clock } {
+    for _ in 0u64..80u64 {
+        let cur = w.generation()
+        if cur > prev_gen {
+            return cur
+        }
+        std.time.sleep(std.time.Duration { ns: 50_000_000i64 })
+    }
+    w.generation()
+}
+
+test "AppWatcher detects newly added and removed app bundles in watched directories" {
+    provide { MacApps, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let td = std.r#test.TempDir.with_prefix("sigil-app-watch")?
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        let apps_dir = std.path.join(td.path(), "Applications")
+        std.sys.Fs.make_dir_all(apps_dir)?
+        let roots: Vec<str> = [apps_dir.clone()]
+
+        assert scan_applications_in(roots.view_of()).is_empty()
+
+        let watcher = AppWatcher.open_paths(roots.view_of())
+        defer AppWatcher.close(move watcher)
+        assert watcher.is_active()
+        let g0 = watcher.generation()
+
+        let zeta_contents = std.path.join(std.path.join(apps_dir, "Zeta.app"), "Contents")
+        std.sys.Fs.make_dir_all(zeta_contents)?
+        let zeta_plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleDisplayName</key><string>Zeta Tool</string><key>CFBundleIdentifier</key><string>com.example.zeta</string></dict></plist>\n"
+        std.sys.write_text(std.path.join(zeta_contents, "Info.plist"), zeta_plist)?
+
+        let g1 = wait_watcher_generation(watcher, g0)
+        assert g1 > g0
+
+        let found1 = scan_applications_in(roots.view_of())
+        assert found1.len() == 1u64
+        assert found1[0u64].title == "Zeta Tool"
+        assert found1[0u64].bundle_id == "com.example.zeta"
+
+        let alpha_app = std.path.join(apps_dir, "Alpha.app")
+        let alpha_contents = std.path.join(alpha_app, "Contents")
+        std.sys.Fs.make_dir_all(alpha_contents)?
+        std.sys.write_text(std.path.join(apps_dir, "FakeFile.app"), "not a bundle")?
+        let g2 = wait_watcher_generation(watcher, g1)
+        assert g2 > g1
+
+        let found2 = scan_applications_in(roots.view_of())
+        assert found2.len() == 2u64
+        assert found2[0u64].title == "Alpha"
+        assert found2[1u64].title == "Zeta Tool"
+
+        std.sys.Fs.remove(alpha_contents)?
+        std.sys.Fs.remove(alpha_app)?
+        let g3 = wait_watcher_generation(watcher, g2)
+        assert g3 > g2
+
+        let found3 = scan_applications_in(roots.view_of())
+        assert found3.len() == 1u64
+        assert found3[0u64].title == "Zeta Tool"
+    }
+}
+
+test "AppWatcher detects apps created inside a directory that did not exist at open" {
+    provide { MacApps, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let td = std.r#test.TempDir.with_prefix("sigil-app-watch-late")?
+        defer std.r#test.TempDir.close_quiet(move td)
+
+        let late_dir = std.path.join(td.path(), "LateApplications")
+        let roots: Vec<str> = [late_dir.clone()]
+
+        let watcher = AppWatcher.open_paths(roots.view_of())
+        defer AppWatcher.close(move watcher)
+        assert watcher.is_active()
+        let g0 = watcher.generation()
+
+        let app_contents = std.path.join(std.path.join(late_dir, "Fresh.app"), "Contents")
+        std.sys.Fs.make_dir_all(app_contents)?
+
+        let g1 = wait_watcher_generation(watcher, g0)
+        assert g1 > g0
+        let found = scan_applications_in(roots.view_of())
+        assert found.len() == 1u64
+        assert found[0u64].title == "Fresh"
+
+        let second_contents = std.path.join(std.path.join(late_dir, "Second.app"), "Contents")
+        std.sys.Fs.make_dir_all(second_contents)?
+        let g2 = wait_watcher_generation(watcher, g1)
+        assert g2 > g1
+        let found2 = scan_applications_in(roots.view_of())
+        assert found2.len() == 2u64
+        assert found2[0u64].title == "Fresh"
+        assert found2[1u64].title == "Second"
     }
 }

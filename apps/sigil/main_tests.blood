@@ -318,10 +318,14 @@ test "apply_bg_done updates ECB rates, handles offline fallback, and clears in_f
             Theme.dark(false),
             FontSet.system(),
         )
-        let bg = BgState { in_flight: 1u64, ecb_in_flight: true }
+        let bg = new_bg_state(0u64, 0i64)
+        bg.in_flight = 1u64
+        bg.ecb_in_flight = true
         let store_opt: Option<sigil.store.Store> = .None
         let valid_json = "{\"amount\":1.0,\"base\":\"EUR\",\"date\":\"2026-12-25\",\"rates\":{\"USD\":1.25,\"GBP\":0.80}}"
-        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some(valid_json) }, mut bg, mut state, move store_opt, "")
+        let (st1, ch1) = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some(valid_json) }, mut bg, mut state, move store_opt, "")
+        store_opt = move st1
+        assert ch1
         assert bg.in_flight == 0u64
         assert !bg.ecb_in_flight
         assert state.launcher.toast is .Some(t1) && t1.message == "RATES UPDATED: ECB 2026-12-25"
@@ -330,17 +334,111 @@ test "apply_bg_done updates ECB rates, handles offline fallback, and clears in_f
 
         bg.in_flight = 1u64
         bg.ecb_in_flight = true
-        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some("{not-json") }, mut bg, mut state, move store_opt, "")
+        let (st2, ch2) = apply_bg_done(BgDone.EcbRatesDone { json_body: .Some("{not-json") }, mut bg, mut state, move store_opt, "")
+        store_opt = move st2
+        assert ch2
         assert bg.in_flight == 0u64
         assert !bg.ecb_in_flight
         assert state.launcher.toast is .Some(t2) && t2.message == "INVALID RATE PAYLOAD"
 
         bg.in_flight = 1u64
         bg.ecb_in_flight = true
-        store_opt = apply_bg_done(BgDone.EcbRatesDone { json_body: .None }, mut bg, mut state, move store_opt, "")
+        let (st3, ch3) = apply_bg_done(BgDone.EcbRatesDone { json_body: .None }, mut bg, mut state, move store_opt, "")
+        store_opt = move st3
+        assert ch3
         assert bg.in_flight == 0u64
         assert !bg.ecb_in_flight
         assert state.launcher.toast is .Some(t3) && t3.message == "OFFLINE: USING CACHED RATES"
+        match move store_opt {
+            .Some(st) => st.close(),
+            .None => {}
+        }
+    }
+}
+
+test "apply_bg_done discovers new apps, ignores no-op rescans, and defers while action panel is open" {
+    provide { sigil.macos.MacBridges, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        let initial_apps: Vec<sigil.core.CatalogItem> = [
+            sigil.core.CatalogItem.application("Safari", "/Applications/Safari.app", "com.apple.Safari"),
+        ]
+        let launcher = sigil.core.Launcher.new()
+        launcher.replace_catalog(rebuild_catalog(initial_apps.view_of()))
+        let _ = launcher.step(.Open { prev_pid: 0i32 }, 1_000i64)
+        let _ = launcher.step(.QueryChanged { query: "nova" }, 1_000i64)
+        let state = AppState.new(move launcher, Theme.dark(false), FontSet.system())
+        assert state.launcher.selected_item() is .Some(it0) && it0.kind is .WebFallback
+
+        let bg = new_bg_state(0u64, 1_000i64)
+        let store_opt: Option<sigil.store.Store> = .None
+        let rev_before = state.launcher.list_rev
+
+        assert bg.catalog_sync.try_begin_scan(1u64) is .Some(1u64)
+        bg.in_flight = 1u64
+        let (st1, ch1) = apply_bg_done(
+            BgDone.AppsScanned { target_gen: 1u64, apps: initial_apps.clone() },
+            mut bg,
+            mut state,
+            move store_opt,
+            "",
+        )
+        store_opt = move st1
+        assert !ch1
+        assert !bg.catalog_sync.is_scanning()
+        assert bg.catalog_sync.scanned_gen == 1u64
+        assert !state.app_icons_dirty
+        assert state.launcher.list_rev == rev_before
+
+        let updated_apps: Vec<sigil.core.CatalogItem> = [
+            sigil.core.CatalogItem.application("Nova", "/Applications/Nova.app", "com.example.nova"),
+            sigil.core.CatalogItem.application("Safari", "/Applications/Safari.app", "com.apple.Safari"),
+        ]
+        assert bg.catalog_sync.try_begin_scan(2u64) is .Some(2u64)
+        bg.in_flight = 1u64
+        let (st2, ch2) = apply_bg_done(
+            BgDone.AppsScanned { target_gen: 2u64, apps: updated_apps.clone() },
+            mut bg,
+            mut state,
+            move store_opt,
+            "",
+        )
+        store_opt = move st2
+        assert ch2
+        assert bg.catalog_sync.scanned_gen == 2u64
+        assert state.app_icons_dirty
+        assert state.launcher.selected_item() is .Some(it) && it.title == "Nova"
+        state.app_icons_dirty = false
+
+        let _ = state.launcher.step(.ToggleActionPanel, 2_000i64)
+        assert state.launcher.action_panel is .Open { .. }
+
+        let third_apps: Vec<sigil.core.CatalogItem> = [
+            sigil.core.CatalogItem.application("Nova", "/Applications/Nova.app", "com.example.nova"),
+            sigil.core.CatalogItem.application("Orion", "/Applications/Orion.app", "com.example.orion"),
+            sigil.core.CatalogItem.application("Safari", "/Applications/Safari.app", "com.apple.Safari"),
+        ]
+        assert bg.catalog_sync.try_begin_scan(3u64) is .Some(3u64)
+        bg.in_flight = 1u64
+        let (st3, ch3) = apply_bg_done(
+            BgDone.AppsScanned { target_gen: 3u64, apps: third_apps },
+            mut bg,
+            mut state,
+            move store_opt,
+            "",
+        )
+        store_opt = move st3
+        assert !ch3
+        assert state.launcher.action_panel is .Open { .. }
+        assert bg.catalog_sync.has_pending()
+        assert !flush_pending_catalog(mut bg, mut state)
+
+        let _ = state.launcher.step(.Back, 2_100i64)
+        assert state.launcher.action_panel is .Closed
+        assert flush_pending_catalog(mut bg, mut state)
+        assert !bg.catalog_sync.has_pending()
+        assert state.app_icons_dirty
+        let _ = state.launcher.step(.QueryChanged { query: "orion" }, 2_200i64)
+        assert state.launcher.selected_item() is .Some(it2) && it2.title == "Orion"
+
         match move store_opt {
             .Some(st) => st.close(),
             .None => {}

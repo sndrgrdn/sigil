@@ -1,0 +1,122 @@
+namespace sigil.core
+
+@derive(Copy, Eq, Hash)
+pub enum CatalogSyncPhase {
+    Idle,
+    Scanning { target_gen: u64 },
+}
+
+@derive(Copy, Eq)
+pub enum CatalogSyncViolation {
+    ScannedAheadOfWatcher { scanned_gen: u64, watcher_gen: u64 },
+    TargetAheadOfWatcher { target_gen: u64, watcher_gen: u64 },
+    TargetBehindScanned { target_gen: u64, scanned_gen: u64 },
+}
+
+pub struct CatalogSync {
+    pub phase: CatalogSyncPhase
+    pub scanned_gen: u64
+    pub last_scan_ms: i64
+    pub pending: Option<Vec<CatalogItem>>
+}
+
+pub fn CatalogSync.new(init_gen: u64, now_ms: i64) -> CatalogSync {
+    CatalogSync {
+        phase: .Idle,
+        scanned_gen: init_gen,
+        last_scan_ms: now_ms,
+        pending: .None,
+    }
+}
+
+pub fn CatalogSync.is_scanning(cs: CatalogSync) -> bool {
+    cs.phase is .Scanning { .. }
+}
+
+pub fn CatalogSync.has_pending(cs: CatalogSync) -> bool {
+    cs.pending.is_some()
+}
+
+pub fn CatalogSync.try_begin_scan(mut cs: CatalogSync, watcher_gen: u64) -> Option<u64> {
+    if !(cs.phase is .Idle) || watcher_gen == cs.scanned_gen {
+        return .None
+    }
+    cs.phase = .Scanning { target_gen: watcher_gen }
+    .Some(watcher_gen)
+}
+
+pub fn CatalogSync.try_begin_summon_scan(
+    mut cs: CatalogSync,
+    watcher_gen: u64,
+    watcher_active: bool,
+    now_ms: i64,
+    stale_ms: i64,
+) -> Option<u64> {
+    if !(cs.phase is .Idle) {
+        return .None
+    }
+    let dirty = watcher_gen != cs.scanned_gen
+    let stale = now_ms - cs.last_scan_ms >= stale_ms
+    if !dirty && watcher_active && !stale {
+        return .None
+    }
+    cs.phase = .Scanning { target_gen: watcher_gen }
+    .Some(watcher_gen)
+}
+
+pub fn CatalogSync.cancel_scan(mut cs: CatalogSync) {
+    cs.phase = .Idle
+}
+
+pub fn CatalogSync.complete_scan(
+    mut cs: CatalogSync,
+    target_gen: u64,
+    now_ms: i64,
+    move items: Vec<CatalogItem>,
+    mut launcher: Launcher,
+) -> bool {
+    cs.phase = .Idle
+    cs.scanned_gen = target_gen
+    cs.last_scan_ms = now_ms
+    if launcher.catalog.matches_items(items.view_of()) {
+        cs.pending = .None
+        return false
+    }
+    if launcher.can_replace_catalog_now() {
+        launcher.replace_catalog(move items)
+        cs.pending = .None
+        true
+    } else {
+        cs.pending = .Some(move items)
+        false
+    }
+}
+
+pub fn CatalogSync.flush_pending(mut cs: CatalogSync, mut launcher: Launcher) -> bool {
+    if !launcher.can_replace_catalog_now() {
+        return false
+    }
+    let .Some(next_items) = std.mem.take(mut cs.pending) else {
+        return false
+    }
+    if launcher.catalog.matches_items(next_items.view_of()) {
+        return false
+    }
+    launcher.replace_catalog(move next_items)
+    true
+}
+
+pub fn CatalogSync.check_invariants(cs: CatalogSync, watcher_gen: u64) -> Result<(), CatalogSyncViolation> {
+    if cs.scanned_gen > watcher_gen {
+        return .Err(.ScannedAheadOfWatcher { scanned_gen: cs.scanned_gen, watcher_gen: watcher_gen })
+    }
+    if cs.phase is .Scanning { target_gen } {
+        if target_gen > watcher_gen {
+            return .Err(.TargetAheadOfWatcher { target_gen: target_gen, watcher_gen: watcher_gen })
+        }
+        if target_gen < cs.scanned_gen {
+            return .Err(.TargetBehindScanned { target_gen: target_gen, scanned_gen: cs.scanned_gen })
+        }
+    }
+    .Ok(())
+}

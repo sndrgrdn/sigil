@@ -2,6 +2,7 @@ namespace sigil.macos
 
 pub shareable extern service MacApps {
     fn scan_apps_snapshot() -> u64 = "sigil_mac_scan_apps_snapshot"
+    fn scan_apps_snapshot_in(@ptr dirs: [u8], dirs_len: u64) -> u64 = "sigil_mac_scan_apps_snapshot_in"
     fn scan_apps_len(handle: u64) -> u32 = "sigil_mac_scan_apps_len"
     fn scan_apps_get(
         handle: u64,
@@ -17,6 +18,9 @@ pub shareable extern service MacApps {
         mut out_bundle_len: u64,
     ) -> u8 = "sigil_mac_scan_apps_get"
     fn scan_apps_free(handle: u64) = "sigil_mac_scan_apps_free"
+    fn apps_watcher_open(@ptr dirs: [u8], dirs_len: u64) -> u64 = "sigil_mac_apps_watcher_open"
+    fn apps_watcher_generation(handle: u64) -> u64 = "sigil_mac_apps_watcher_generation"
+    fn apps_watcher_close(handle: u64) = "sigil_mac_apps_watcher_close"
     fn launch_or_focus(
         @ptr path: [u8],
         path_len: u64,
@@ -53,8 +57,19 @@ priv fn AppScanHandle.close(move h: AppScanHandle) needs { MacApps } {
     }
 }
 
-pub fn scan_applications() -> Vec<sigil.core.CatalogItem> needs { MacApps } {
-    let handle = AppScanHandle { raw: MacApps.scan_apps_snapshot() }
+priv fn join_newline_paths(roots: [str]) -> str {
+    let out = std.text.Builder.new()
+    for i in 0u64..roots.len() {
+        if i > 0u64 {
+            out.push_byte(10u8)
+        }
+        out.push_str(roots[i])
+    }
+    out.finish()
+}
+
+priv fn read_app_snapshot(raw_handle: u64) -> Vec<sigil.core.CatalogItem> needs { MacApps } {
+    let handle = AppScanHandle { raw: raw_handle }
     defer AppScanHandle.close(move handle)
 
     let count = MacApps.scan_apps_len(handle.raw)
@@ -92,6 +107,55 @@ pub fn scan_applications() -> Vec<sigil.core.CatalogItem> needs { MacApps } {
         }
     }
     out
+}
+
+pub fn scan_applications() -> Vec<sigil.core.CatalogItem> needs { MacApps } {
+    read_app_snapshot(MacApps.scan_apps_snapshot())
+}
+
+pub fn scan_applications_in(roots: [str]) -> Vec<sigil.core.CatalogItem> needs { MacApps } {
+    if roots.is_empty() {
+        return []
+    }
+    let joined = join_newline_paths(roots)
+    let jb: [u8] = joined
+    read_app_snapshot(MacApps.scan_apps_snapshot_in(jb, jb.len()))
+}
+
+pub linear struct AppWatcher {
+    raw: u64
+}
+
+pub fn AppWatcher.open() -> AppWatcher needs { MacApps } {
+    let empty: [u8; 1] = [0u8; 1]
+    AppWatcher { raw: MacApps.apps_watcher_open(empty, 0u64) }
+}
+
+pub fn AppWatcher.open_paths(roots: [str]) -> AppWatcher needs { MacApps } {
+    if roots.is_empty() {
+        return AppWatcher { raw: 0u64 }
+    }
+    let joined = join_newline_paths(roots)
+    let jb: [u8] = joined
+    AppWatcher { raw: MacApps.apps_watcher_open(jb, jb.len()) }
+}
+
+pub fn AppWatcher.is_active(w: AppWatcher) -> bool {
+    w.raw != 0u64
+}
+
+pub fn AppWatcher.generation(w: AppWatcher) -> u64 needs { MacApps } {
+    if w.raw == 0u64 {
+        return 0u64
+    }
+    MacApps.apps_watcher_generation(w.raw)
+}
+
+pub fn AppWatcher.close(move w: AppWatcher) needs { MacApps } {
+    let AppWatcher { raw } = w
+    if raw != 0u64 {
+        MacApps.apps_watcher_close(raw)
+    }
 }
 
 pub fn launch_or_focus(path: str, bundle_id: str, new_instance: bool) -> bool needs { MacApps } {

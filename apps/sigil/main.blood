@@ -3,6 +3,7 @@ namespace sigil
 priv const HOTKEY_TOGGLE_ID: u32 = 1u32
 priv const HOTKEY_SPACE_CODE: u32 = 49u32
 priv const POLL_INTERVAL_MS: i64 = 500i64
+priv const APP_RESCAN_SUMMON_STALE_MS: i64 = 30_000i64
 priv const VERTICAL_SNAP_THRESHOLD_PT: f32 = 14.0
 
 @derive(Copy, Eq)
@@ -175,6 +176,12 @@ priv fn clear_app_icons(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHos
 }
 
 priv fn prepare_visible_app_icons(mut s: AppState, mut sh: ui.Window, max_uploads: u64) needs { ui.WindowHost, sigil.macos.MacApps, sigil.macos.MacSys } {
+    if s.app_icons_dirty {
+        if !s.app_icons.is_empty() {
+            clear_app_icons(mut s, mut sh)
+        }
+        s.app_icons_dirty = false
+    }
     if s.launcher.is_compact() {
         return
     }
@@ -526,24 +533,89 @@ pub fn ensure_active_field_focused(mut scene: ui.Scene<sigil.core.Input>, mut st
 @derive(Copy)
 priv enum BgJob {
     FetchEcbRates
+    ScanApps { target_gen: u64 }
 }
 
 priv enum BgDone {
     EcbRatesDone {
         json_body: Option<str>
     }
+    AppsScanned {
+        target_gen: u64
+        apps: Vec<sigil.core.CatalogItem>
+    }
 }
 
-@derive(Copy)
 priv struct BgState {
     in_flight: u64
     ecb_in_flight: bool
+    catalog_sync: sigil.core.CatalogSync
+}
+
+priv fn new_bg_state(init_gen: u64, now_ms: i64) -> BgState {
+    BgState {
+        in_flight: 0u64,
+        ecb_in_flight: false,
+        catalog_sync: sigil.core.CatalogSync.new(init_gen, now_ms),
+    }
+}
+
+priv fn flush_pending_catalog(mut bg: BgState, mut s: AppState) -> bool {
+    if bg.catalog_sync.flush_pending(mut s.launcher) {
+        s.app_icons_dirty = true
+        true
+    } else {
+        false
+    }
+}
+
+priv fn dispatch_app_scan(
+    req_ch: std.sync.Channel<BgJob>,
+    mut bg: BgState,
+    target_gen_opt: Option<u64>,
+) {
+    let .Some(target_gen) = target_gen_opt else {
+        return
+    }
+    match req_ch.try_send(BgJob.ScanApps { target_gen: target_gen }) {
+        .Ok(_) => {
+            bg.in_flight += 1u64
+        }
+        .Err(_) => {
+            bg.catalog_sync.cancel_scan()
+        }
+    }
+}
+
+priv fn poll_app_scan(
+    req_ch: std.sync.Channel<BgJob>,
+    mut bg: BgState,
+    watcher_gen: u64,
+) {
+    let target = bg.catalog_sync.try_begin_scan(watcher_gen)
+    dispatch_app_scan(req_ch, mut bg, target)
+}
+
+priv fn summon_app_scan(
+    req_ch: std.sync.Channel<BgJob>,
+    mut bg: BgState,
+    watcher_gen: u64,
+    watcher_active: bool,
+    now_ms: i64,
+) {
+    let target = bg.catalog_sync.try_begin_summon_scan(
+        watcher_gen,
+        watcher_active,
+        now_ms,
+        APP_RESCAN_SUMMON_STALE_MS,
+    )
+    dispatch_app_scan(req_ch, mut bg, target)
 }
 
 priv fn bg_worker(
     req_ch: std.sync.Channel<BgJob>,
     resp_ch: std.sync.Channel<BgDone>,
-) needs { sigil.macos.MacSys } {
+) needs { sigil.macos.MacSys, sigil.macos.MacApps } {
     while true {
         let job = req_ch.recv() catch {
             std.sync.ChannelClosed { .. } => return,
@@ -551,6 +623,12 @@ priv fn bg_worker(
         let done = match move job {
             .FetchEcbRates => {
                 BgDone.EcbRatesDone { json_body: sigil.macos.fetch_ecb_rates() }
+            }
+            .ScanApps { target_gen } => {
+                BgDone.AppsScanned {
+                    target_gen: target_gen,
+                    apps: sigil.macos.scan_applications(),
+                }
             }
         }
         match resp_ch.try_send(move done) {
@@ -566,14 +644,16 @@ priv fn apply_bg_done(
     mut s: AppState,
     move store_opt: Option<sigil.store.Store>,
     db_path: str,
-) -> Option<sigil.store.Store> needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+) -> (Option<sigil.store.Store>, bool) needs { sigil.macos.MacSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if bg.in_flight > 0u64 {
         bg.in_flight -= 1u64
     }
     let cur_store = move store_opt
+    let changed = false
     match move item {
         .EcbRatesDone { json_body } => {
             bg.ecb_in_flight = false
+            changed = true
             if json_body is .Some(body) {
                 if sigil.core.parse_frankfurter_rates(body) is .Some(table) {
                     let now_ms = now_epoch_ms()
@@ -604,8 +684,15 @@ priv fn apply_bg_done(
                 })
             }
         }
+        .AppsScanned { target_gen, apps } => {
+            let next_items = rebuild_catalog(apps.view_of())
+            if bg.catalog_sync.complete_scan(target_gen, now_epoch_ms(), move next_items, mut s.launcher) {
+                s.app_icons_dirty = true
+                changed = true
+            }
+        }
     }
-    move cur_store
+    (move cur_store, changed)
 }
 
 priv fn drain_bg_results(
@@ -621,10 +708,15 @@ priv fn drain_bg_results(
         return (move store_opt, false)
     }
     let cur_store = move store_opt
+    let any_changed = false
     for item in move done_items {
-        cur_store = apply_bg_done(move item, mut bg, mut s, move cur_store, db_path)
+        let (next_store, changed) = apply_bg_done(move item, mut bg, mut s, move cur_store, db_path)
+        cur_store = move next_store
+        if changed {
+            any_changed = true
+        }
     }
-    (move cur_store, true)
+    (move cur_store, any_changed)
 }
 
 priv fn apply_effects(
@@ -1094,6 +1186,9 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
     launcher.last_now_ms = now_ms
     launcher.set_running_apps(sigil.macos.running_app_bundle_ids())
     launcher.update_calc_context(build_calc_context())
+    let app_watcher = sigil.macos.AppWatcher.open()
+    defer sigil.macos.AppWatcher.close(move app_watcher)
+    let init_apps_gen = app_watcher.generation()
     let cached_apps = sigil.macos.scan_applications()
     let items = rebuild_catalog(cached_apps.view_of())
     launcher.replace_catalog(move items)
@@ -1159,7 +1254,7 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
     let resp_ch: std.sync.Channel<BgDone> = std.sync.Channel.unbounded()
     defer std.sync.Channel.release(move resp_ch)
     defer std.sync.Channel.release(move req_ch)
-    let bg = BgState { in_flight: 0u64, ecb_in_flight: false }
+    let bg = new_bg_state(init_apps_gen, now_ms)
 
     maybe_refresh_dynamic_tz(mut state)
     sync_vlist(mut state)
@@ -1204,6 +1299,7 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
             }
             let tick_ms = now_epoch_ms()
             state.launcher.last_now_ms = tick_ms
+            poll_app_scan(req_ch, mut bg, app_watcher.generation())
             if tick_ms - last_poll_ms >= POLL_INTERVAL_MS || n == 0u64 {
                 last_poll_ms = tick_ms
                 state.launcher.set_now_unix_secs(tick_ms / 1_000i64)
@@ -1233,6 +1329,7 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
                     state.launcher.set_now_unix_secs(tick_ms / 1_000i64)
                     if !state.launcher.open {
                         state.launcher.set_running_apps(sigil.macos.running_app_bundle_ids())
+                        summon_app_scan(req_ch, mut bg, app_watcher.generation(), app_watcher.is_active(), tick_ms)
                     }
                     let fx = state.launcher.step(.Toggle { prev_pid: prev }, tick_ms)
                     store_opt = apply_effects(move fx, mut state, mut sh, mut scene, move store_opt, req_ch, mut bg, db_path)
@@ -1278,11 +1375,17 @@ priv fn run_sigil() -> u8 needs { ui.WindowHost, sigil.macos.MacBridges, std.tas
             }
             let (s_bg, bg_changed) = drain_bg_results(resp_ch, mut bg, mut state, move store_opt, db_path)
             store_opt = move s_bg
-            if bg_changed {
+            let flushed_cat = flush_pending_catalog(mut bg, mut state)
+            if state.app_icons_dirty {
+                clear_app_icons(mut state, mut sh)
+                state.app_icons_dirty = false
+            }
+            if bg_changed || flushed_cat {
                 sync_vlist(mut state)
                 sync_panel_height(mut state, mut sh, mut scene)
                 scene.invalidate()
             }
+            poll_app_scan(req_ch, mut bg, app_watcher.generation())
             if !running || scene.quit {
                 break
             }

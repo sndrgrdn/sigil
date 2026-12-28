@@ -1,0 +1,346 @@
+namespace sigil.core
+
+priv const SYNC_MODEL_MAX_GEN: u8 = 3u8
+
+@derive(Copy, Eq, Hash)
+priv enum SyncOverlay {
+    None,
+    ActionPanel,
+    ArgPill,
+    Confirm,
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SyncModelState {
+    watcher_gen: u8
+    disk_apps: u8
+    phase: CatalogSyncPhase
+    scanned_gen: u8
+    scan_apps: u8
+    launcher_apps: u8
+    pending_apps: Option<u8>
+    overlay: SyncOverlay
+    overlay_clobbered: bool
+    noop_bumped_rev: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv enum SyncModelAction {
+    InstallApp,
+    NoopFsEvent,
+    BeginScan,
+    CompleteScan,
+    OpenActionPanel,
+    OpenArgPill,
+    OpenConfirm,
+    DismissOverlay,
+    FlushPending,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum SyncPred {
+    BehindDisk,
+    Converged,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum SyncLaw {
+    BeginScan,
+    CompleteScan,
+    DismissOverlay,
+    FlushPending,
+}
+
+@derive(Copy)
+priv struct SyncModel {
+    mutant_lost_mid_scan: bool
+    mutant_clobber_overlay: bool
+}
+
+priv fn make_sync_catalog(app_count: u64) -> Vec<CatalogItem> {
+    let items: Vec<CatalogItem> = []
+    for i in 0u64..app_count {
+        items.push(CatalogItem.application("App $i", "/Applications/App$i.app", "com.example.app$i"))
+    }
+    items.push(CatalogItem.web_fallback(WebFallbackSpec {
+        id: "web:google",
+        title: "Search Google",
+        subtitle: "Web Fallback",
+        url_template: "https://www.google.com/search?q={query}",
+        alias: "g",
+    }))
+    items
+}
+
+priv fn rebuild_sync_launcher(app_count: u64, overlay: SyncOverlay) -> Launcher {
+    let l = Launcher.new()
+    l.replace_catalog(make_sync_catalog(app_count))
+    let _ = l.step(.Open { prev_pid: 1i32 }, 0i64)
+    match overlay {
+        .None => {}
+        .ActionPanel => {
+            let _ = l.step(.ToggleActionPanel, 0i64)
+        }
+        .ArgPill => {
+            let _ = l.step(.QueryChanged { query: "google" }, 0i64)
+            let _ = l.step(.EnterArgPill, 0i64)
+        }
+        .Confirm => {
+            l.screen = .Confirm { prompt: "Confirm?", pending: .ResetAllRanking }
+        }
+    }
+    l
+}
+
+priv fn overlay_of_launcher(l: Launcher) -> SyncOverlay {
+    if l.screen is .Confirm { .. } {
+        .Confirm
+    } else if l.action_panel is .Open { .. } {
+        .ActionPanel
+    } else if l.arg_pill.is_some() {
+        .ArgPill
+    } else {
+        .None
+    }
+}
+
+priv fn rebuild_sync_state(s: SyncModelState) -> CatalogSync {
+    let cs = CatalogSync.new(s.scanned_gen.to_u64(), 0i64)
+    cs.phase = s.phase
+    if s.pending_apps is .Some(n) {
+        cs.pending = .Some(make_sync_catalog(n.to_u64()))
+    }
+    cs
+}
+
+priv fn app_count_of_catalog(c: Catalog) -> u8 {
+    let count = 0u8
+    let v = c.items.view_of()
+    for i in 0u64..c.len() {
+        if v.kind[i] is .Application {
+            count += 1u8
+        }
+    }
+    count
+}
+
+impl verify.Named<SyncModelAction> for SyncModel {
+    fn action_name(_m: SyncModel, a: SyncModelAction) -> str {
+        match a {
+            .InstallApp => "install_app",
+            .NoopFsEvent => "noop_fs_event",
+            .BeginScan => "begin_scan",
+            .CompleteScan => "complete_scan",
+            .OpenActionPanel => "open_action_panel",
+            .OpenArgPill => "open_arg_pill",
+            .OpenConfirm => "open_confirm",
+            .DismissOverlay => "dismiss_overlay",
+            .FlushPending => "flush_pending",
+        }
+    }
+}
+
+impl verify.Model<SyncModelState, SyncModelAction> for SyncModel {
+    fn init(_m: SyncModel, mut out: Vec<SyncModelState>) {
+        out.push(SyncModelState {
+            watcher_gen: 0u8,
+            disk_apps: 1u8,
+            phase: .Idle,
+            scanned_gen: 0u8,
+            scan_apps: 1u8,
+            launcher_apps: 1u8,
+            pending_apps: .None,
+            overlay: .None,
+            overlay_clobbered: false,
+            noop_bumped_rev: false,
+        })
+    }
+
+    fn actions(_m: SyncModel, s: SyncModelState, mut out: Vec<SyncModelAction>) {
+        if s.watcher_gen < SYNC_MODEL_MAX_GEN {
+            out.push(.InstallApp)
+            out.push(.NoopFsEvent)
+        }
+        if s.phase is .Idle && s.watcher_gen != s.scanned_gen {
+            out.push(.BeginScan)
+        }
+        if s.phase is .Scanning { .. } {
+            out.push(.CompleteScan)
+        }
+        if s.overlay is .None {
+            out.push(.OpenActionPanel)
+            out.push(.OpenArgPill)
+            out.push(.OpenConfirm)
+        } else {
+            out.push(.DismissOverlay)
+        }
+        if s.overlay is .None && s.pending_apps.is_some() {
+            out.push(.FlushPending)
+        }
+    }
+
+    fn step(m: SyncModel, s: SyncModelState, a: SyncModelAction) -> Option<SyncModelState> {
+        let cs = rebuild_sync_state(s)
+        let l = rebuild_sync_launcher(s.launcher_apps.to_u64(), s.overlay)
+        let next = s
+        match a {
+            .InstallApp => {
+                if next.watcher_gen < SYNC_MODEL_MAX_GEN {
+                    next.watcher_gen += 1u8
+                    next.disk_apps += 1u8
+                }
+            }
+            .NoopFsEvent => {
+                if next.watcher_gen < SYNC_MODEL_MAX_GEN {
+                    next.watcher_gen += 1u8
+                }
+            }
+            .BeginScan => {
+                if cs.try_begin_scan(next.watcher_gen.to_u64()) is .Some(_) {
+                    next.scan_apps = next.disk_apps
+                }
+            }
+            .CompleteScan => {
+                if cs.phase is .Scanning { target_gen } {
+                    let prev_rev = l.list_rev
+                    let prev_overlay = overlay_of_launcher(l)
+                    let items = make_sync_catalog(next.scan_apps.to_u64())
+                    let was_same = l.catalog.matches_items(items.view_of())
+                    let effective_gen = if m.mutant_lost_mid_scan { next.watcher_gen.to_u64() } else { target_gen }
+                    if m.mutant_clobber_overlay {
+                        cs.phase = .Idle
+                        cs.scanned_gen = effective_gen
+                        cs.pending = .None
+                        if !was_same {
+                            l.replace_catalog(move items)
+                        }
+                    } else {
+                        let _ = cs.complete_scan(effective_gen, 100i64, move items, mut l)
+                    }
+                    if !(prev_overlay is .None) && overlay_of_launcher(l) != prev_overlay {
+                        next.overlay_clobbered = true
+                    }
+                    if was_same && l.list_rev != prev_rev {
+                        next.noop_bumped_rev = true
+                    }
+                }
+            }
+            .OpenActionPanel => {
+                let _ = l.step(.ToggleActionPanel, 0i64)
+            }
+            .OpenArgPill => {
+                let _ = l.step(.QueryChanged { query: "google" }, 0i64)
+                let _ = l.step(.EnterArgPill, 0i64)
+            }
+            .OpenConfirm => {
+                l.screen = .Confirm { prompt: "Confirm?", pending: .ResetAllRanking }
+            }
+            .DismissOverlay => {
+                let _ = l.step(.Back, 0i64)
+            }
+            .FlushPending => {
+                let _ = cs.flush_pending(mut l)
+            }
+        }
+        next.phase = cs.phase
+        next.scanned_gen = cs.scanned_gen.to_u8()
+        next.launcher_apps = app_count_of_catalog(l.catalog)
+        next.pending_apps = match cs.pending {
+            .Some(ref_items) => .Some(app_count_of_catalog(Catalog.from_items(ref_items.clone()))),
+            .None => .None,
+        }
+        next.overlay = overlay_of_launcher(l)
+        .Some(next)
+    }
+
+    fn check(_m: SyncModel, s: SyncModelState, mut broken: Vec<verify.FailureId>) {
+        let cs = rebuild_sync_state(s)
+        let l = rebuild_sync_launcher(s.launcher_apps.to_u64(), s.overlay)
+        if cs.check_invariants(s.watcher_gen.to_u64()) is .Err(_) {
+            broken.push(verify.FailureId.invariant("sync_invariants", verify.FailureKind.Custom("gen")))
+        }
+        if l.check_invariants() is .Err(_) {
+            broken.push(verify.FailureId.invariant("launcher_invariants", verify.FailureKind.Custom("bounds")))
+        }
+        if s.overlay_clobbered {
+            broken.push(verify.FailureId.invariant("preserve_overlay", verify.FailureKind.Custom("overlay")))
+        }
+        if s.noop_bumped_rev {
+            broken.push(verify.FailureId.invariant("suppress_noop", verify.FailureKind.Custom("noop")))
+        }
+        if s.phase is .Idle && s.scanned_gen == s.watcher_gen && s.pending_apps.is_none() && s.launcher_apps != s.disk_apps {
+            broken.push(verify.FailureId.invariant("disk_convergence", verify.FailureKind.Custom("stale")))
+        }
+    }
+}
+
+impl verify.Temporal<SyncModelState, SyncModelAction, SyncPred, SyncLaw> for SyncModel {
+    fn holds(_m: SyncModel, p: SyncPred, s: SyncModelState) -> bool {
+        match p {
+            .BehindDisk => s.launcher_apps != s.disk_apps || s.scanned_gen != s.watcher_gen || s.pending_apps.is_some(),
+            .Converged => s.phase is .Idle && s.scanned_gen == s.watcher_gen && s.pending_apps.is_none() && s.launcher_apps == s.disk_apps,
+        }
+    }
+
+    fn law(_m: SyncModel, a: SyncModelAction) -> Option<SyncLaw> {
+        match a {
+            .BeginScan => .Some(.BeginScan),
+            .CompleteScan => .Some(.CompleteScan),
+            .DismissOverlay => .Some(.DismissOverlay),
+            .FlushPending => .Some(.FlushPending),
+            .InstallApp | .NoopFsEvent | .OpenActionPanel | .OpenArgPill | .OpenConfirm => .None,
+        }
+    }
+
+    fn law_bit(_m: SyncModel, law: SyncLaw) -> u8 {
+        match law {
+            .BeginScan => 0u8,
+            .CompleteScan => 1u8,
+            .DismissOverlay => 2u8,
+            .FlushPending => 3u8,
+        }
+    }
+}
+
+test "verify CatalogSync safety, convergence liveness, and mutation gates" {
+    let model = SyncModel { mutant_lost_mid_scan: false, mutant_clobber_overlay: false }
+    let sp = verify.spec<SyncModel, SyncModelState, SyncModelAction>(model)
+    let space = sp.explore(verify.ExploreOptions { name: "catalog_sync_fsm", max_states: .Some(4000u64), deadlock: false })
+
+    let props: Vec<verify.Property<SyncPred>> = [
+        verify.Property.LeadsTo { trigger: .BehindDisk, response: .Converged },
+    ]
+    let fair: Vec<verify.Fairness<SyncLaw>> = [
+        verify.Fairness.Strong { law: .BeginScan },
+        verify.Fairness.Strong { law: .CompleteScan },
+        verify.Fairness.Strong { law: .DismissOverlay },
+        verify.Fairness.Strong { law: .FlushPending },
+    ]
+    sp.liveness_of(space, props, fair, .{ name: "catalog_sync_converges" })
+
+    let m_lost = verify.spec<SyncModel, SyncModelState, SyncModelAction>(SyncModel {
+        mutant_lost_mid_scan: true,
+        mutant_clobber_overlay: false,
+    })
+    let exp_lost = m_lost.try_explore(verify.ExploreOptions { name: "mutant_lost_mid_scan", max_states: .Some(4000u64), deadlock: false })
+    verify.breaks("lost_mid_scan_update", exp_lost.verdict, op: .Some("disk_convergence"), kind: .Some(verify.FailureKind.Custom("stale"))).assert_caught()
+
+    let m_overlay = verify.spec<SyncModel, SyncModelState, SyncModelAction>(SyncModel {
+        mutant_lost_mid_scan: false,
+        mutant_clobber_overlay: true,
+    })
+    let exp_overlay = m_overlay.try_explore(verify.ExploreOptions { name: "mutant_clobber_overlay", max_states: .Some(4000u64), deadlock: false })
+    verify.breaks("clobber_overlay_on_scan", exp_overlay.verdict, op: .Some("preserve_overlay"), kind: .Some(verify.FailureKind.Custom("overlay"))).assert_caught()
+}
+
+test "CatalogSync summon fallback handles stale, inactive watcher, and cancel rollback" {
+    let cs = CatalogSync.new(0u64, 1_000i64)
+    assert cs.try_begin_summon_scan(0u64, true, 10_000i64, 30_000i64) is .None
+    assert cs.try_begin_summon_scan(0u64, false, 10_000i64, 30_000i64) is .Some(0u64)
+    assert cs.is_scanning()
+    assert cs.try_begin_scan(1u64) is .None
+    cs.cancel_scan()
+    assert !cs.is_scanning()
+    assert cs.try_begin_summon_scan(0u64, true, 31_000i64, 30_000i64) is .Some(0u64)
+    assert cs.check_invariants(0u64) is .Ok(())
+}

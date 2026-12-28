@@ -1,7 +1,10 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreServices/CoreServices.h>
 #import <Foundation/Foundation.h>
+#import <dispatch/dispatch.h>
+#import <stdatomic.h>
 #import <stdint.h>
 #import <stdlib.h>
 #import <string.h>
@@ -90,11 +93,16 @@ static bool snapshot_push(SigilAppSnapshot *snap, NSString *title, NSString *pat
 
 static void add_app_bundle(
     SigilAppSnapshot *snap,
+    NSFileManager *fm,
     NSMutableSet<NSString *> *seen_paths,
     NSString *app_path
 ) {
     NSString *canon = [app_path stringByStandardizingPath];
     if ([seen_paths containsObject:canon]) {
+        return;
+    }
+    BOOL is_dir = NO;
+    if (![fm fileExistsAtPath:canon isDirectory:&is_dir] || !is_dir) {
         return;
     }
     NSString *plist_path = [canon stringByAppendingPathComponent:@"Contents/Info.plist"];
@@ -160,7 +168,7 @@ static void scan_dir(
         }
         NSString *full = [dir stringByAppendingPathComponent:name];
         if ([[name pathExtension] caseInsensitiveCompare:@"app"] == NSOrderedSame) {
-            add_app_bundle(snap, seen_paths, full);
+            add_app_bundle(snap, fm, seen_paths, full);
             continue;
         }
         BOOL child_dir = NO;
@@ -170,28 +178,198 @@ static void scan_dir(
     }
 }
 
+static int compare_app_entries(const void *a, const void *b) {
+    const SigilAppEntry *ea = (const SigilAppEntry *)a;
+    const SigilAppEntry *eb = (const SigilAppEntry *)b;
+    int cmp = strcmp(ea->path != NULL ? ea->path : "", eb->path != NULL ? eb->path : "");
+    if (cmp != 0) {
+        return cmp;
+    }
+    cmp = strcmp(ea->bundle_id != NULL ? ea->bundle_id : "", eb->bundle_id != NULL ? eb->bundle_id : "");
+    if (cmp != 0) {
+        return cmp;
+    }
+    return strcmp(ea->title != NULL ? ea->title : "", eb->title != NULL ? eb->title : "");
+}
+
+static NSArray<NSString *> *parse_newline_paths(const uint8_t *dirs_ptr, uint64_t dirs_len) {
+    if (dirs_ptr == NULL || dirs_len == 0u) {
+        return nil;
+    }
+    NSString *raw = sigil_nsstring_utf8(dirs_ptr, dirs_len, 65536u);
+    if (raw == nil || raw.length == 0u) {
+        return nil;
+    }
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *line in [raw componentsSeparatedByString:@"\n"]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (trimmed.length > 0u) {
+            [out addObject:trimmed];
+        }
+    }
+    return out;
+}
+
+static NSArray<NSString *> *sigil_default_app_roots(void) {
+    NSString *home_apps = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
+    return @[
+        @"/Applications",
+        @"/System/Applications",
+        @"/System/Library/CoreServices/Applications",
+        home_apps,
+    ];
+}
+
+static uint64_t scan_apps_with_roots(NSArray<NSString *> *roots, bool include_finder) {
+    SigilAppSnapshot *snap = (SigilAppSnapshot *)calloc(1u, sizeof(SigilAppSnapshot));
+    if (snap == NULL) {
+        return 0u;
+    }
+    NSFileManager *fm = [[NSFileManager alloc] init];
+    NSMutableSet<NSString *> *seen_paths = [NSMutableSet setWithCapacity:128u];
+    for (NSString *root in roots) {
+        scan_dir(snap, fm, seen_paths, root, 0);
+    }
+    if (include_finder) {
+        add_app_bundle(snap, fm, seen_paths, @"/System/Library/CoreServices/Finder.app");
+    }
+    if (snap->count > 1u) {
+        qsort(snap->entries, (size_t)snap->count, sizeof(SigilAppEntry), compare_app_entries);
+    }
+    return (uint64_t)(uintptr_t)snap;
+}
+
 uint64_t sigil_mac_scan_apps_snapshot(void) {
     @autoreleasepool {
-        SigilAppSnapshot *snap = (SigilAppSnapshot *)calloc(1u, sizeof(SigilAppSnapshot));
-        if (snap == NULL) {
+        return scan_apps_with_roots(sigil_default_app_roots(), true);
+    }
+}
+
+uint64_t sigil_mac_scan_apps_snapshot_in(const uint8_t *dirs_ptr, uint64_t dirs_len) {
+    @autoreleasepool {
+        NSArray<NSString *> *roots = parse_newline_paths(dirs_ptr, dirs_len);
+        if (roots == nil || roots.count == 0u) {
             return 0u;
         }
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSMutableSet<NSString *> *seen_paths = [NSMutableSet setWithCapacity:128u];
+        return scan_apps_with_roots(roots, false);
+    }
+}
 
-        NSString *home_apps = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
-        NSArray<NSString *> *roots = @[
-            @"/Applications",
-            @"/System/Applications",
-            @"/System/Applications/Utilities",
-            @"/System/Library/CoreServices/Applications",
-            home_apps,
-        ];
-        for (NSString *root in roots) {
-            scan_dir(snap, fm, seen_paths, root, 0);
+typedef struct {
+    FSEventStreamRef stream;
+    void *queue_retained;
+    _Atomic uint64_t generation;
+    _Atomic bool stopped;
+} SigilAppWatcher;
+
+static void sigil_apps_fsevent_cb(
+    ConstFSEventStreamRef stream_ref,
+    void *client_info,
+    size_t num_events,
+    void *event_paths,
+    const FSEventStreamEventFlags event_flags[],
+    const FSEventStreamEventId event_ids[]
+) {
+    (void)stream_ref;
+    (void)event_paths;
+    (void)event_flags;
+    (void)event_ids;
+    if (client_info == NULL || num_events == 0u) {
+        return;
+    }
+    SigilAppWatcher *w = (SigilAppWatcher *)client_info;
+    if (atomic_load_explicit(&w->stopped, memory_order_acquire)) {
+        return;
+    }
+    atomic_fetch_add_explicit(&w->generation, 1u, memory_order_release);
+    sigil_mac_wake_loop();
+}
+
+uint64_t sigil_mac_apps_watcher_open(const uint8_t *dirs_ptr, uint64_t dirs_len) {
+    @autoreleasepool {
+        NSArray<NSString *> *roots = (dirs_ptr != NULL && dirs_len > 0u)
+            ? parse_newline_paths(dirs_ptr, dirs_len)
+            : sigil_default_app_roots();
+        if (roots == nil || roots.count == 0u) {
+            return 0u;
         }
-        add_app_bundle(snap, seen_paths, @"/System/Library/CoreServices/Finder.app");
-        return (uint64_t)(uintptr_t)snap;
+        SigilAppWatcher *w = (SigilAppWatcher *)calloc(1u, sizeof(SigilAppWatcher));
+        if (w == NULL) {
+            return 0u;
+        }
+        atomic_init(&w->generation, 0u);
+        atomic_init(&w->stopped, false);
+
+        dispatch_queue_t q = dispatch_queue_create("com.sndrgrdn.sigil.apps-watcher", DISPATCH_QUEUE_SERIAL);
+        if (q == nil) {
+            free(w);
+            return 0u;
+        }
+
+        FSEventStreamContext ctx = {
+            .version = 0,
+            .info = w,
+            .retain = NULL,
+            .release = NULL,
+            .copyDescription = NULL,
+        };
+        FSEventStreamCreateFlags flags = kFSEventStreamCreateFlagUseCFTypes
+            | kFSEventStreamCreateFlagWatchRoot;
+        FSEventStreamRef stream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            sigil_apps_fsevent_cb,
+            &ctx,
+            (__bridge CFArrayRef)roots,
+            kFSEventStreamEventIdSinceNow,
+            0.25,
+            flags
+        );
+        if (stream == NULL) {
+            free(w);
+            return 0u;
+        }
+        w->stream = stream;
+        w->queue_retained = (void *)CFBridgingRetain(q);
+        FSEventStreamSetDispatchQueue(stream, q);
+        if (!FSEventStreamStart(stream)) {
+            FSEventStreamInvalidate(stream);
+            FSEventStreamRelease(stream);
+            (void)CFBridgingRelease(w->queue_retained);
+            free(w);
+            return 0u;
+        }
+        return (uint64_t)(uintptr_t)w;
+    }
+}
+
+uint64_t sigil_mac_apps_watcher_generation(uint64_t handle) {
+    if (handle == 0u) {
+        return 0u;
+    }
+    const SigilAppWatcher *w = (const SigilAppWatcher *)(uintptr_t)handle;
+    return atomic_load_explicit(&w->generation, memory_order_acquire);
+}
+
+void sigil_mac_apps_watcher_close(uint64_t handle) {
+    if (handle == 0u) {
+        return;
+    }
+    @autoreleasepool {
+        SigilAppWatcher *w = (SigilAppWatcher *)(uintptr_t)handle;
+        atomic_store_explicit(&w->stopped, true, memory_order_release);
+        if (w->stream != NULL) {
+            FSEventStreamStop(w->stream);
+            FSEventStreamInvalidate(w->stream);
+            FSEventStreamRelease(w->stream);
+            w->stream = NULL;
+        }
+        if (w->queue_retained != NULL) {
+            dispatch_queue_t q = (__bridge dispatch_queue_t)w->queue_retained;
+            dispatch_sync(q, ^{});
+            (void)CFBridgingRelease(w->queue_retained);
+            w->queue_retained = NULL;
+        }
+        free(w);
     }
 }
 

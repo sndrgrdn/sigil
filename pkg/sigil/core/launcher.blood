@@ -237,6 +237,12 @@ priv fn clamp_calc_history_selection(mut l: Launcher) {
     }
 }
 
+pub fn Launcher.can_replace_catalog_now(l: Launcher) -> bool {
+    l.action_panel is .Closed
+        && l.arg_pill.is_none()
+        && !(l.screen is .Confirm { .. })
+}
+
 pub fn Launcher.replace_catalog(mut l: Launcher, move items: Vec<CatalogItem>) {
     l.catalog = Catalog.from_items(move items)
     l.personalization.sync_catalog_defaults(l.catalog)
