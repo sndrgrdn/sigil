@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+Live application auto-discovery via macOS FSEvents, verified catalog synchronization, and Developer ID default signing for local installs.
+
+### Highlights
+
+- **Live app auto-discovery:** Added an `FSEvents`-backed `AppWatcher` in `sigil.macos` watching `/Applications`, `/System/Applications`, `/System/Library/CoreServices/Applications`, and `~/Applications` (sharing one canonical root list with the scanner) so newly installed, renamed, or removed `.app` bundles appear automatically without restarting Sigil.
+- **Background rescanning without UI churn:** Runs scans on the background worker thread, sorts snapshots deterministically, suppresses unchanged rescans (such as `.DS_Store` writes), defers catalog replacement while `ActionPanel`, `ArgumentPill`, or `Confirm` is active, and invalidates stale GPU app icons when entries change.
+- **Verified `CatalogSync` state machine:** Extracted catalog synchronization into pure `sigil.core` (`caps: []`) with `pkg/verify` safety exploration, temporal convergence liveness (`BehindDisk ~> Converged`), and mutation gates catching lost mid-scan updates and overlay clobbering.
+- **Local install signing parity:** Updated `scripts/bundle.sh` to auto-detect the installed `Developer ID Application` certificate and derive `BUILD` from commit count so local `just install` builds preserve Team ID and macOS Accessibility trust.
+
 ## 0.2.0
 
 Direct global app-launch shortcuts, Caps Lock Hyper Key, and Accessibility onboarding.

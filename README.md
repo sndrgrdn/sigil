@@ -51,7 +51,7 @@ open -a Sigil
 
 ### Direct download
 
-Download `Sigil-0.2.0.zip` from [GitHub Releases](https://github.com/sndrgrdn/sigil/releases/latest), unzip it, and drag `Sigil.app` into `/Applications`. Release builds are signed with Developer ID and notarized by Apple.
+Download `Sigil-0.2.1.zip` from [GitHub Releases](https://github.com/sndrgrdn/sigil/releases/latest), unzip it, and drag `Sigil.app` into `/Applications`. Release builds are signed with Developer ID and notarized by Apple.
 
 ### Build from source
 

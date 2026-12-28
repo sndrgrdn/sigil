@@ -13,7 +13,7 @@ for arg in "$@"; do
 done
 
 BLOOD_CPU="${BLOOD_CPU:-apple-m1}"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.2.1}"
 BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 if [ -z "${SIGN_IDENTITY:-}" ]; then
     SIGN_IDENTITY="${DEVELOPER_ID_APPLICATION:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -1)}"
