@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.2
+
+Full Unicode 17.0 emoji catalog with CLDR keywords, ZWJ skin-tone composition, tiered multi-word search, and a virtualized auto-scrolling emoji grid.
+
+### Highlights
+
+- **Full Unicode 17.0 emoji catalog:** Replaced the 117-item hardcoded list with a static `const` catalog of 1,914 Apple Color Emoji verified Unicode 17.0 emoji plus 45 monochrome Unicode symbols (1,959 total) with 100% CLDR English keywords and zero `Launcher.new()` startup allocations.
+- **All 11 categories and ZWJ skin tones:** Expanded `EmojiCategory` (`Ctrl+P`) to `All`, `Recent`, `Smileys`, `People`, `Nature`, `Food`, `Travel`, `Activities`, `Objects`, `Symbols`, and `Flags`, and upgraded `apply_skin_tone` to insert Fitzpatrick modifiers before the first ZWJ across all 323 verified skin-tone emoji.
+- **Faster tiered multi-word search:** Eliminated O(N^2) deduplication on empty queries and added 4-tier exact, prefix, word, and substring ranking with multi-word token matching (for example `flag japan` ranks `🇯🇵` first).
+- **Virtualized emoji grid and auto-scroll:** Switched `em_grid` to `ui.VList` so only visible rows rasterize into the Metal icon atlas, wired `Up`/`Down`/`Left`/`Right`/`PageUp`/`PageDown` to keep the selected row scrolled into view, and routed trackpad/wheel events without snapping back.
+
 ## 0.2.1
 
 Live application auto-discovery via macOS FSEvents, verified catalog synchronization, and Developer ID default signing for local installs.
