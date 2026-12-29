@@ -25,18 +25,16 @@ pub struct Launcher {
     pub calc_focused: bool
     pub calc_history: Vec<CalcHistoryItem>
     pub calc_history_selected: u64
-    pub emoji_entries: Vec<EmojiEntry>
     pub emoji_recent: Vec<str>
     pub emoji_results: Vec<u64>
     pub emoji_selected: u64
     pub emoji_category: EmojiCategory
     pub emoji_skin_tone: SkinTone
+    pub emoji_rev: u64
     pub running_bundle_ids: Vec<str>
 }
 
 pub fn Launcher.new() -> Launcher {
-    let entries = bundled_emoji_entries()
-    let init_emoji_res = search_emoji(entries.view_of(), [], "", .All)
     Launcher {
         open: false,
         screen: .Root,
@@ -60,12 +58,12 @@ pub fn Launcher.new() -> Launcher {
         calc_focused: false,
         calc_history: [],
         calc_history_selected: 0u64,
-        emoji_entries: entries,
         emoji_recent: [],
-        emoji_results: init_emoji_res,
+        emoji_results: [],
         emoji_selected: 0u64,
         emoji_category: .All,
         emoji_skin_tone: .Default,
+        emoji_rev: 1u64,
         running_bundle_ids: [],
     }
 }
@@ -173,11 +171,12 @@ priv fn enter_arg_pill(mut l: Launcher, entry_index: u64) {
 
 priv fn refresh_emoji(mut l: Launcher, reset_sel: bool) {
     l.emoji_results = search_emoji(
-        l.emoji_entries.view_of(),
+        EMOJI_CATALOG,
         l.emoji_recent.view_of(),
         l.query,
         l.emoji_category,
     )
+    l.emoji_rev += 1u64
     if reset_sel {
         l.emoji_selected = 0u64
     } else if l.emoji_results.is_empty() {
@@ -201,11 +200,14 @@ priv fn push_emoji_recent(mut l: Launcher, glyph: str) {
     l.emoji_recent = next
 }
 
-pub fn Launcher.selected_emoji(l: Launcher) -> Option<view EmojiEntry> {
+pub fn Launcher.selected_emoji(l: Launcher) -> Option<EmojiEntry> {
     let .Some(entry_idx) = l.emoji_results.get_cloned(l.emoji_selected) else {
         return .None
     }
-    l.emoji_entries.get_view(entry_idx)
+    if entry_idx >= EMOJI_CATALOG_LEN {
+        return .None
+    }
+    .Some(EMOJI_CATALOG[entry_idx].clone())
 }
 
 pub fn Launcher.filtered_calc_history(l: Launcher) -> Vec<u64> {
@@ -630,9 +632,10 @@ priv fn paste_or_copy_selected_emoji(
     let .Some(entry_idx) = l.emoji_results.get_cloned(l.emoji_selected) else {
         return
     }
-    let .Some(entry) = l.emoji_entries.get_view(entry_idx) else {
+    if entry_idx >= EMOJI_CATALOG_LEN {
         return
     }
+    let entry = EMOJI_CATALOG[entry_idx]
     let base_glyph = entry.glyph.clone()
     let rendered = apply_skin_tone(base_glyph, entry.supports_skin_tone, l.emoji_skin_tone)
     push_emoji_recent(mut l, base_glyph)

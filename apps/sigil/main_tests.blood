@@ -297,17 +297,57 @@ test "summon focuses search field and accepts immediate typing, arrow nav, and s
     assert scene.focused() == ui.key("frame").child("root").child("header").child("search")
 }
 
-test "emoji picker renders with zero audit warnings" {
+test "emoji picker virtualizes grid, auto-scrolls on keys, and scrolls on wheel with zero audit warnings" {
     let scene = ui.Scene.new<sigil.core.Input>(PANEL_W, PANEL_H)
     scene.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
     let state = test_state()
 
     let _ = state.launcher.step(.OpenEmojiPicker, 0i64)
+    sync_vlist(mut state)
     scene.invalidate()
     let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    ensure_active_field_focused(mut scene, mut state)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+
     assert scene.slab.v.decl.find(ui.key("frame").child("root").child("header").child("em_crumb")) is .Some(_)
     assert scene.slab.v.decl.find(ui.key("frame").child("root").child("emoji_pane").child("em_grid")) is .Some(_)
+    assert state.emoji_list.offset() == 0i64
+    assert state.emoji_list.shown().end < 20u64
+    assert_zero_audit_warnings(sh)
+
+    for _ in 0u64..6u64 {
+        scene.input_with(mut state, ui.Input.Key { key: .Down, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    }
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.emoji_selected == 6u64 * sigil.core.EMOJI_GRID_COLS
+    assert state.emoji_list.offset() > 0i64
+    assert_zero_audit_warnings(sh)
+
+    let after_down_off = state.emoji_list.offset()
+    scene.input_with(mut state, ui.Input.Key { key: .PageDown, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.emoji_selected == 10u64 * sigil.core.EMOJI_GRID_COLS
+    assert state.emoji_list.offset() > after_down_off
+
+    for _ in 0u64..10u64 {
+        scene.input_with(mut state, ui.Input.Key { key: .Up, mods: ui.Mods {} }, sigil_draw, sigil_on)
+    }
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.launcher.emoji_selected == 0u64
+    assert state.emoji_list.offset() == 0i64
+
+    scene.input_with(mut state, ui.Input.Wheel { x: 200.0, y: 200.0, dy: 120.0 }, sigil_draw, sigil_on)
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.emoji_list.offset() > 0i64
+    assert_zero_audit_warnings(sh)
+
+    let _ = state.launcher.step(.QueryChanged { query: "flag japan" }, 0i64)
+    sync_vlist(mut state)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut sh, ui.OutlineText {}, sigil_draw)
+    assert state.emoji_list.offset() == 0i64
+    assert !state.launcher.emoji_results.is_empty()
     assert_zero_audit_warnings(sh)
 }
 

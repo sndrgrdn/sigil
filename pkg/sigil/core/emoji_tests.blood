@@ -1,11 +1,24 @@
 namespace sigil.core
 
-test "bundled emoji entries cover all categories, symbols, lowercase ASCII metadata, and skin tones" {
+test "bundled emoji entries cover full Unicode groups, symbols, lowercase ASCII metadata, and ZWJ skin tones" {
     let entries = bundled_emoji_entries()
-    assert entries.len() >= 100u64
+    assert entries.len() >= 1900u64
+
+    let has_smileys = false
+    let has_people = false
+    let has_nature = false
+    let has_food = false
+    let has_travel = false
+    let has_activities = false
+    let has_objects = false
+    let has_symbols = false
+    let has_flags = false
+    let symbol_count = 0u64
+    let skin_count = 0u64
 
     for i in 0u64..entries.len() {
         let nb: [u8] = entries[i].name
+        assert !nb.is_empty()
         for b in nb {
             assert b < 128u8 && !(b >= 65u8 && b <= 90u8)
         }
@@ -13,17 +26,42 @@ test "bundled emoji entries cover all categories, symbols, lowercase ASCII metad
         for b in kb {
             assert b < 128u8 && !(b >= 65u8 && b <= 90u8)
         }
+        match entries[i].category {
+            .Smileys => has_smileys = true,
+            .People => has_people = true,
+            .Nature => has_nature = true,
+            .Food => has_food = true,
+            .Travel => has_travel = true,
+            .Activities => has_activities = true,
+            .Objects => has_objects = true,
+            .Symbols => has_symbols = true,
+            .Flags => has_flags = true,
+            .All | .Recent => {}
+        }
+        if entries[i].is_symbol {
+            symbol_count += 1u64
+        }
+        if entries[i].supports_skin_tone {
+            skin_count += 1u64
+        }
     }
+
+    assert has_smileys && has_people && has_nature && has_food && has_travel
+    assert has_activities && has_objects && has_symbols && has_flags
+    assert symbol_count >= 40u64
+    assert skin_count >= 300u64
 
     assert apply_skin_tone("👍", true, .Default) == "👍"
     assert apply_skin_tone("👍", true, .Light) == "👍🏻"
     assert apply_skin_tone("👍", true, .Dark) == "👍🏿"
     assert apply_skin_tone("✌️", true, .Medium) == "✌🏽"
+    assert apply_skin_tone("👩‍💻", true, .Medium) == "👩🏽‍💻"
+    assert apply_skin_tone("🏋️‍♀️", true, .Light) == "🏋🏻‍♀️"
     assert apply_skin_tone("⌘", false, .Dark) == "⌘"
     assert SkinTone.from_code(SkinTone.MediumDark.code()) is .MediumDark
 }
 
-test "search_emoji prioritizes recents when empty and filters symbols and keywords" {
+test "search_emoji prioritizes recents, exact names, multi-word queries, and symbols" {
     let entries = bundled_emoji_entries()
     let recents: Vec<str> = ["🚀", "⌘"]
     let all_idx = search_emoji(entries.view_of(), recents.view_of(), "", .All)
@@ -34,19 +72,32 @@ test "search_emoji prioritizes recents when empty and filters symbols and keywor
     let recent_only = search_emoji(entries.view_of(), recents.view_of(), "", .Recent)
     assert recent_only.len() == 2u64
 
+    let fire_hits = search_emoji(entries.view_of(), [], "fire", .All)
+    assert !fire_hits.is_empty()
+    assert entries[fire_hits[0u64]].glyph == "🔥"
+
+    let japan_flag = search_emoji(entries.view_of(), [], "flag japan", .Flags)
+    assert !japan_flag.is_empty()
+    assert entries[japan_flag[0u64]].glyph == "🇯🇵"
+
     let arrow_hits = search_emoji(entries.view_of(), [], "arrow", .Symbols)
-    assert arrow_hits.len() >= 4u64
+    assert arrow_hits.len() >= 6u64
+    let mono_arrows = 0u64
     for idx in arrow_hits {
-        assert entries[idx].is_symbol
+        if entries[idx].is_symbol {
+            mono_arrows += 1u64
+        }
     }
+    assert mono_arrows >= 4u64
 }
 
-test "Launcher emoji FSM supports category cycle, skin tone, row nav, paste, and invariants" {
+test "Launcher emoji FSM supports full category cycle, skin tone, row nav, paste, and invariants" {
     let l = Launcher.new()
     l.replace_catalog(builtin_items())
     let _ = l.step(.Open { prev_pid: 77i32 }, 0i64)
     let _ = l.step(.OpenEmojiPicker, 0i64)
     assert l.screen is .EmojiPicker
+    assert l.emoji_results.len() == EMOJI_CATALOG_LEN
     assert l.check_invariants().is_ok()
 
     let fx_tone = l.step(.EmojiCycleSkinTone, 0i64)
@@ -65,10 +116,10 @@ test "Launcher emoji FSM supports category cycle, skin tone, row nav, paste, and
     assert l.check_invariants().is_ok()
 
     let _ = l.step(.QueryChanged { query: "rocket" }, 0i64)
-    let _ = l.step(.EmojiCycleCategory, 0i64)
-    let _ = l.step(.EmojiCycleCategory, 0i64)
-    let _ = l.step(.EmojiCycleCategory, 0i64)
-    assert l.emoji_category is .Objects
+    for _ in 0u64..5u64 {
+        let _ = l.step(.EmojiCycleCategory, 0i64)
+    }
+    assert l.emoji_category is .Travel
     assert !l.emoji_results.is_empty()
 
     let fx_paste = l.step(.EmojiPasteSelected, 5_000i64)
@@ -81,4 +132,10 @@ test "Launcher emoji FSM supports category cycle, skin tone, row nav, paste, and
     }
     assert saw_paste
     assert l.check_invariants().is_ok()
+
+    let cat = EmojiCategory.All
+    for _ in 0u64..11u64 {
+        cat = cat.next()
+    }
+    assert cat is .All
 }

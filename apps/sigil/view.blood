@@ -7,6 +7,8 @@ pub struct AppState {
     pub list: ui.VList
     pub list_rev: u64
     pub list_calc_active: bool
+    pub emoji_list: ui.VList
+    pub emoji_list_rev: u64
     pub pending_effects: Vec<sigil.core.Effect>
     pub app_icons: std.Map<str, ui.ImageId>
     pub app_icon_scale: f32
@@ -33,6 +35,8 @@ pub fn AppState.new(
         list: build_vlist([], false),
         list_rev: 0u64,
         list_calc_active: false,
+        emoji_list: build_emoji_vlist(0u64),
+        emoji_list_rev: 0u64,
         pending_effects: [],
         app_icons: std.Map.new<str, ui.ImageId>(),
         app_icon_scale: 0.0,
@@ -74,7 +78,39 @@ pub fn build_vlist(rows: [sigil.core.DisplayRow], calc_active: bool) -> ui.VList
     ui.VList.from(cap, 0u64, heights, heads, list_view_height(calc_active), ROW_H * 2.0)
 }
 
+pub fn build_emoji_vlist(count: u64) -> ui.VList {
+    let cols = sigil.core.EMOJI_GRID_COLS
+    let rows = (count + cols - 1u64) / cols
+    let row_units = ui.engine.height_units(EMOJI_ROW_H)
+    let heights: Vec<i64> = Vec.filled(rows, row_units)
+    let heads: Vec<bool> = Vec.filled(rows, false)
+    let cap = if rows < 16u64 { 16u64 } else { rows }
+    ui.VList.from(cap, 0u64, heights, heads, EMOJI_GRID_VIEW_H, EMOJI_ROW_H * 2.0)
+}
+
+priv fn sync_emoji_vlist(mut s: AppState) {
+    if s.launcher.emoji_rev != s.emoji_list_rev {
+        s.emoji_list = build_emoji_vlist(s.launcher.emoji_results.len())
+        s.emoji_list_rev = s.launcher.emoji_rev
+    }
+    if !(s.launcher.screen is .EmojiPicker) || s.launcher.emoji_results.is_empty() {
+        return
+    }
+    let sel_row = s.launcher.emoji_selected / sigil.core.EMOJI_GRID_COLS
+    let row_units = ui.engine.height_units(EMOJI_ROW_H)
+    let view_units = ui.engine.height_units(EMOJI_GRID_VIEW_H)
+    let top = sel_row.to_i64() * row_units
+    let bottom = top + row_units
+    let offset = s.emoji_list.offset()
+    if top < offset {
+        let _ = s.emoji_list.scroll_to(top)
+    } else if bottom > offset + view_units {
+        let _ = s.emoji_list.scroll_to(bottom - view_units)
+    }
+}
+
 pub fn sync_vlist(mut s: AppState) {
+    sync_emoji_vlist(mut s)
     let calc_active = s.launcher.calc_result.is_some()
     if s.launcher.list_rev != s.list_rev || calc_active != s.list_calc_active {
         s.list = build_vlist(s.launcher.display_rows.view_of(), calc_active)
@@ -722,7 +758,12 @@ priv fn draw_emoji_screen(
 ) {
     let count = s.launcher.emoji_results.len()
     let sec_st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
-    let grid_wrap_st = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), clip_children: true })
+    let grid_wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 10.0, top: EMOJI_ROW_GAP, right: 10.0, bottom: 0.0 },
+        clip_children: true,
+        snap_children: true,
+    })
+    let row_wrap_st = v.style(ui.Style { pad: ui.Insets { bottom: EMOJI_ROW_GAP } })
     let tone_st = v.style(ui.Style { font: ui.Font.sized(10.5, f.ui_medium), color: .Some(t.secondary), text_trim: .Cap })
     let cell_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.hover), pressed_bg: .Some(t.press), border: .Some(ui.Color.clear()), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle })
     let cell_sel_st = v.style(ui.Style { bg: .Some(t.selected), hover_bg: .Some(t.selected_hover), border: .Some(t.row_sel_border), border_w: 1.0, radius: ROW_RADIUS, corners: .Squircle })
@@ -752,41 +793,46 @@ priv fn draw_emoji_screen(
                 v.text("em_empty_txt", "No emoji or symbols match", empty_st)
             }
         } else {
-            v.scroll("em_grid", ui.Box { w: .Fill, h: .Fill, gap: 6.0, style: grid_wrap_st }) { mut v =>
-                for row_i in 0u64..total_rows {
+            let em_at = s.emoji_list.shown()
+            let row_end = if em_at.end > total_rows { total_rows } else { em_at.end }
+            v.list("em_grid", ui.Box { w: .Fill, h: .Fill, style: grid_wrap_st }, em_at) { mut v =>
+                for row_i in em_at.first..row_end {
                     let row_start = row_i * cols
-                    v.row("em_r:$row_i", ui.Box { w: .Fill, h: .Fixed { pt: 58.0 }, gap: 6.0, align: .Center }) { mut v =>
-                        for col_i in 0u64..cols {
-                            let idx = row_start + col_i
-                            if idx >= count {
-                                v.spacer("em_pad:$row_i:$col_i", .Fixed { pt: 74.0 }, .Fixed { pt: 58.0 })
-                            } else {
-                                let entry = s.launcher.emoji_entries[s.launcher.emoji_results[idx]]
-                                let glyph = sigil.core.apply_skin_tone(entry.glyph, entry.supports_skin_tone, s.launcher.emoji_skin_tone)
-                                let is_sel = idx == sel
-                                let c_st = if is_sel { cell_sel_st } else { cell_st }
-                                v.col("em_c:$idx", ui.Box { w: .Fixed { pt: 74.0 }, h: .Fixed { pt: 58.0 }, align: .Center, justify: .Center, style: c_st }) { mut v =>
-                                    if entry.is_symbol {
-                                        v.text("em_sym:$idx", glyph, sym_st)
-                                    } else {
-                                        v.icon(
-                                            "em_ico:$idx",
-                                            glyph,
-                                            ui.Size { w: 30.0, h: 30.0 },
-                                            ui.IconSpec { kind: .Emoji, weight: 0u8, pt_size: 26.0, tint: .Native { alpha: 1.0 } },
-                                        )
+                    v.col("em_rw:$row_i", ui.Box { w: .Fill, h: .Fixed { pt: EMOJI_ROW_H }, style: row_wrap_st }) { mut v =>
+                        v.row("em_r:$row_i", ui.Box { w: .Fill, h: .Fixed { pt: EMOJI_CELL_H }, gap: 6.0, align: .Center }) { mut v =>
+                            for col_i in 0u64..cols {
+                                let idx = row_start + col_i
+                                if idx >= count {
+                                    v.spacer("em_pad:$row_i:$col_i", .Fixed { pt: 74.0 }, .Fixed { pt: EMOJI_CELL_H })
+                                } else {
+                                    let entry = sigil.core.EMOJI_CATALOG[s.launcher.emoji_results[idx]]
+                                    let glyph = sigil.core.apply_skin_tone(entry.glyph, entry.supports_skin_tone, s.launcher.emoji_skin_tone)
+                                    let is_sel = idx == sel
+                                    let c_st = if is_sel { cell_sel_st } else { cell_st }
+                                    v.col("em_c:$idx", ui.Box { w: .Fixed { pt: 74.0 }, h: .Fixed { pt: EMOJI_CELL_H }, align: .Center, justify: .Center, style: c_st }) { mut v =>
+                                        if entry.is_symbol {
+                                            v.text("em_sym:$idx", glyph, sym_st)
+                                        } else {
+                                            v.icon(
+                                                "em_ico:$idx",
+                                                glyph,
+                                                ui.Size { w: 30.0, h: 30.0 },
+                                                ui.IconSpec { kind: .Emoji, weight: 0u8, pt_size: 26.0, tint: .Native { alpha: 1.0 } },
+                                            )
+                                        }
                                     }
+                                    v.on_click(.EmojiSelect { index: idx })
                                 }
-                                v.on_click(.EmojiSelect { index: idx })
                             }
                         }
                     }
                 }
             }
+            bind_list_wheel(mut v)
         }
 
         v.rect("em_bdiv", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: ss.div })
-        v.row("em_bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: ss.bar }) { mut v =>
+        v.row("em_bar", ui.Box { w: .Fill, h: .Fixed { pt: EMOJI_BAR_H }, gap: 8.0, align: .Center, style: ss.bar }) { mut v =>
             match s.launcher.selected_emoji() {
                 .Some(entry) => {
                     let rendered = sigil.core.apply_skin_tone(entry.glyph, entry.supports_skin_tone, s.launcher.emoji_skin_tone)
@@ -866,6 +912,8 @@ priv fn bind_emoji_keys(mut v: ui.View<sigil.core.Input>) {
     v.on_key(.Left, ui.Mods {}, .SelectPrev)
     v.on_key(.Down, ui.Mods {}, .EmojiMoveRow { delta: 1i64 })
     v.on_key(.Up, ui.Mods {}, .EmojiMoveRow { delta: -1i64 })
+    v.on_key(.PageDown, ui.Mods {}, .EmojiMoveRow { delta: 4i64 })
+    v.on_key(.PageUp, ui.Mods {}, .EmojiMoveRow { delta: -4i64 })
     v.on_key(.Char { ch: 110u32 }, ui.Mods { ctrl: true }, .SelectNext)
     v.on_key(.Char { ch: 112u32 }, ui.Mods { ctrl: true }, .EmojiCycleCategory)
     v.on_key(.Char { ch: 116u32 }, ui.Mods { ctrl: true }, .EmojiCycleSkinTone)
@@ -894,6 +942,27 @@ priv fn bind_field_keys(mut v: ui.View<sigil.core.Input>, on_calc_history: bool)
     v.on_key(.Enter, ui.Mods {}, .Activate { new_instance: false })
     v.on_key(.Enter, ui.Mods { shift: true }, .Activate { new_instance: true })
     v.on_key(.Escape, ui.Mods {}, .Back)
+}
+
+priv fn bind_list_wheel(mut v: ui.View<sigil.core.Input>) {
+    v.on_input(|move e| {
+        match e.kind {
+            .Wheel { dy, .. } => {
+                if dy != 0.0 {
+                    let d16 = std.f32.round(dy * 16.0).to_i32()
+                    let clamped = if d16 == 0i32 {
+                        if dy > 0.0 { 1i32 } else { -1i32 }
+                    } else {
+                        d16
+                    }
+                    .Send(.ScrollList { dy_16: clamped })
+                } else {
+                    .Pass
+                }
+            }
+            _ => .Pass,
+        }
+    })
 }
 
 priv fn bind_vertical_drag(mut v: ui.View<sigil.core.Input>, dragging: bool) {
@@ -1090,24 +1159,7 @@ priv fn sigil_draw(s: AppState, mut v: ui.View<sigil.core.Input>) {
                                     }
                                 }
                             }
-                            v.on_input(|move e| {
-                                match e.kind {
-                                    .Wheel { dy, .. } => {
-                                        if dy != 0.0 {
-                                            let d16 = std.f32.round(dy * 16.0).to_i32()
-                                            let clamped = if d16 == 0i32 {
-                                                if dy > 0.0 { 1i32 } else { -1i32 }
-                                            } else {
-                                                d16
-                                            }
-                                            .Send(.ScrollList { dy_16: clamped })
-                                        } else {
-                                            .Pass
-                                        }
-                                    }
-                                    _ => .Pass,
-                                }
-                            })
+                            bind_list_wheel(mut v)
                         }
                     }
                 }

@@ -7,21 +7,29 @@ pub enum EmojiCategory {
     All,
     Recent,
     Smileys,
-    Gestures,
-    Objects,
+    People,
     Nature,
+    Food,
+    Travel,
+    Activities,
+    Objects,
     Symbols,
+    Flags,
 }
 
 pub fn EmojiCategory.next(c: EmojiCategory) -> EmojiCategory {
     match c {
         .All => .Recent,
         .Recent => .Smileys,
-        .Smileys => .Gestures,
-        .Gestures => .Objects,
-        .Objects => .Nature,
-        .Nature => .Symbols,
-        .Symbols => .All,
+        .Smileys => .People,
+        .People => .Nature,
+        .Nature => .Food,
+        .Food => .Travel,
+        .Travel => .Activities,
+        .Activities => .Objects,
+        .Objects => .Symbols,
+        .Symbols => .Flags,
+        .Flags => .All,
     }
 }
 
@@ -30,10 +38,14 @@ pub fn EmojiCategory.label(c: EmojiCategory) -> str {
         .All => "ALL",
         .Recent => "RECENT",
         .Smileys => "SMILEYS",
-        .Gestures => "GESTURES",
-        .Objects => "OBJECTS",
+        .People => "PEOPLE",
         .Nature => "NATURE",
+        .Food => "FOOD",
+        .Travel => "TRAVEL",
+        .Activities => "ACTIVITIES",
+        .Objects => "OBJECTS",
         .Symbols => "SYMBOLS",
+        .Flags => "FLAGS",
     }
 }
 
@@ -111,177 +123,19 @@ pub struct EmojiEntry {
     pub is_symbol: bool
 }
 
-priv fn em(
-    glyph: str,
-    name: str,
-    keywords: str,
-    category: EmojiCategory,
-) -> EmojiEntry {
-    EmojiEntry {
-        glyph: glyph.clone(),
-        name: name.clone(),
-        keywords: keywords.clone(),
-        category: category,
-        supports_skin_tone: false,
-        is_symbol: false,
-    }
-}
-
-priv fn em_skin(
-    glyph: str,
-    name: str,
-    keywords: str,
-    category: EmojiCategory,
-) -> EmojiEntry {
-    EmojiEntry {
-        glyph: glyph.clone(),
-        name: name.clone(),
-        keywords: keywords.clone(),
-        category: category,
-        supports_skin_tone: true,
-        is_symbol: false,
-    }
-}
-
-priv fn sym(glyph: str, name: str, keywords: str) -> EmojiEntry {
-    EmojiEntry {
-        glyph: glyph.clone(),
-        name: name.clone(),
-        keywords: keywords.clone(),
-        category: .Symbols,
-        supports_skin_tone: false,
-        is_symbol: true,
-    }
-}
-
 pub fn bundled_emoji_entries() -> Vec<EmojiEntry> {
-    [
-        em("😀", "grinning face", "happy smile grin", .Smileys),
-        em("😁", "beaming face", "smile grin eyes", .Smileys),
-        em("😂", "tears of joy", "laugh lol funny cry", .Smileys),
-        em("🤣", "rolling laughing", "rofl lol funny", .Smileys),
-        em("😊", "smiling face", "blush happy warm", .Smileys),
-        em("😍", "heart eyes", "love crush adore", .Smileys),
-        em("😎", "sunglasses", "cool chill shades", .Smileys),
-        em("🤔", "thinking face", "hmm wonder ponder", .Smileys),
-        em("🤨", "raised eyebrow", "skeptic doubt suspect", .Smileys),
-        em("😐", "neutral face", "meh blank", .Smileys),
-        em("🙄", "rolling eyes", "annoyed whatever", .Smileys),
-        em("😴", "sleeping face", "zzz tired rest", .Smileys),
-        em("🤯", "exploding head", "mind blown shock", .Smileys),
-        em("🥳", "partying face", "celebrate birthday hooray", .Smileys),
-        em("😭", "loudly crying", "sad tears sob", .Smileys),
-        em("😤", "steam from nose", "frustrated proud", .Smileys),
-        em("😡", "enraged face", "angry mad fury", .Smileys),
-        em("💀", "skull", "dead rip lol", .Smileys),
-        em("👻", "ghost", "boo spooky", .Smileys),
-        em("🤖", "robot", "bot ai machine", .Smileys),
-
-        em_skin("👍", "thumbs up", "ok yes approve like", .Gestures),
-        em_skin("👎", "thumbs down", "no dislike reject", .Gestures),
-        em_skin("👋", "waving hand", "hello hi bye", .Gestures),
-        em_skin("🙏", "folded hands", "please thanks pray", .Gestures),
-        em_skin("👏", "clapping hands", "bravo applause", .Gestures),
-        em_skin("🙌", "raising hands", "hooray celebrate", .Gestures),
-        em_skin("👌", "ok hand", "perfect nice", .Gestures),
-        em_skin("✌️", "victory hand", "peace two", .Gestures),
-        em_skin("🤞", "crossed fingers", "luck hope", .Gestures),
-        em_skin("🤘", "sign of horns", "rock metal", .Gestures),
-        em_skin("👉", "pointing right", "point next arrow", .Gestures),
-        em_skin("👈", "pointing left", "point back arrow", .Gestures),
-        em_skin("👆", "pointing up", "point above arrow", .Gestures),
-        em_skin("👇", "pointing down", "point below arrow", .Gestures),
-        em_skin("💪", "flexed biceps", "strong muscle power", .Gestures),
-        em_skin("✍️", "writing hand", "write note sign", .Gestures),
-
-        em("🔥", "fire", "hot lit flame blood", .Objects),
-        em("⚡", "high voltage", "lightning fast bolt zap", .Objects),
-        em("🚀", "rocket", "launch ship deploy fast", .Objects),
-        em("🎯", "bullseye", "target goal aim", .Objects),
-        em("💡", "light bulb", "idea tip hint", .Objects),
-        em("🔧", "wrench", "tool fix setting", .Objects),
-        em("🛠️", "hammer and wrench", "build tools dev", .Objects),
-        em("⚙️", "gear", "settings config system", .Objects),
-        em("🔒", "locked", "secure private lock", .Objects),
-        em("🔑", "key", "password secret auth", .Objects),
-        em("📦", "package", "box build bundle crate", .Objects),
-        em("📁", "file folder", "directory path", .Objects),
-        em("📝", "memo", "note edit write", .Objects),
-        em("📌", "pushpin", "pin save bookmark", .Objects),
-        em("🔍", "magnifying glass", "search find lookup", .Objects),
-        em("💻", "laptop", "mac computer code", .Objects),
-        em("⌨️", "keyboard", "type shortcut keys", .Objects),
-        em("🐛", "bug", "issue debug error", .Objects),
-        em("🧪", "test tube", "test experiment lab", .Objects),
-        em("🎉", "party popper", "celebrate tada launch", .Objects),
-        em("🏆", "trophy", "win award champion", .Objects),
-        em("❤️", "red heart", "love crimson blood", .Objects),
-        em("🩸", "drop of blood", "blood crimson sigil", .Objects),
-        em("🖤", "black heart", "obsidian dark", .Objects),
-
-        em("🌙", "crescent moon", "night dark sleep", .Nature),
-        em("☀️", "sun", "light day bright", .Nature),
-        em("⭐", "star", "favorite rate", .Nature),
-        em("✨", "sparkles", "magic clean shine", .Nature),
-        em("🌊", "water wave", "ocean sea flow", .Nature),
-        em("❄️", "snowflake", "cold ice freeze", .Nature),
-        em("🌧️", "cloud with rain", "weather storm", .Nature),
-        em("🌲", "evergreen tree", "forest nature pine", .Nature),
-        em("🍀", "four leaf clover", "luck green", .Nature),
-        em("☕", "hot beverage", "coffee tea break", .Nature),
-        em("🍕", "pizza", "food slice", .Nature),
-        em("🍺", "beer mug", "drink cheers", .Nature),
-
-        sym("⌘", "command key", "cmd apple macos modifier"),
-        sym("⌥", "option key", "opt alt macos modifier"),
-        sym("⇧", "shift key", "shift uppercase macos modifier"),
-        sym("⌃", "control key", "ctrl macos modifier"),
-        sym("⏎", "return key", "enter newline submit"),
-        sym("⌫", "delete key", "backspace erase"),
-        sym("⇥", "tab key", "indent next"),
-        sym("⎋", "escape key", "esc cancel exit"),
-        sym("→", "right arrow", "arrow next forward to"),
-        sym("←", "left arrow", "arrow back prev from"),
-        sym("↑", "up arrow", "arrow north above"),
-        sym("↓", "down arrow", "arrow south below"),
-        sym("↔", "left right arrow", "arrow both swap"),
-        sym("⇒", "rightwards double arrow", "arrow implies fat"),
-        sym("✓", "check mark", "done ok pass tick"),
-        sym("✗", "ballot x", "cross fail no close"),
-        sym("×", "multiplication sign", "times multiply cross"),
-        sym("÷", "division sign", "divide slash"),
-        sym("±", "plus-minus", "tolerance error range"),
-        sym("≠", "not equal", "inequality diff"),
-        sym("≤", "less than or equal", "lte compare"),
-        sym("≥", "greater than or equal", "gte compare"),
-        sym("≈", "almost equal", "approx roughly"),
-        sym("∞", "infinity", "forever loop math"),
-        sym("°", "degree sign", "temp angle celsius"),
-        sym("µ", "micro sign", "mu micron us"),
-        sym("π", "pi", "math circle ratio"),
-        sym("λ", "lambda", "function anonymous"),
-        sym("Δ", "delta", "change diff triangle"),
-        sym("Σ", "sigma", "sum total math"),
-        sym("Ω", "omega", "ohm resistance end"),
-        sym("§", "section sign", "legal paragraph"),
-        sym("•", "bullet", "dot list item"),
-        sym("…", "ellipsis", "more dots truncate"),
-        sym("©", "copyright", "legal copy"),
-        sym("®", "registered", "trademark legal"),
-        sym("™", "trademark", "brand legal"),
-        sym("€", "euro", "currency eur money"),
-        sym("£", "pound", "currency gbp money"),
-        sym("¥", "yen", "currency jpy cny money"),
-        sym("★", "black star", "star rating favorite"),
-        sym("◆", "black diamond", "diamond gem shape"),
-        sym("■", "black square", "square block pixel"),
-        sym("▲", "black up triangle", "triangle up sort"),
-        sym("▼", "black down triangle", "triangle down sort"),
-    ]
+    let out: Vec<EmojiEntry> = Vec.with_capacity(EMOJI_CATALOG_LEN)
+    for i in 0u64..EMOJI_CATALOG_LEN {
+        out.push(EMOJI_CATALOG[i].clone())
+    }
+    out
 }
+
+priv const ZWJ: str = "‍"
+priv const VS16: str = "️"
 
 priv fn strip_variation_selector(s: str) -> str {
-    std.text.strip_suffix(s, "️") catch {
+    std.text.strip_suffix(s, VS16) catch {
         NotFound { .. } => s.clone(),
     }
 }
@@ -290,9 +144,25 @@ pub fn apply_skin_tone(glyph: str, supports_skin_tone: bool, tone: SkinTone) -> 
     if !supports_skin_tone || tone is .Default {
         return glyph.clone()
     }
-    let out = strip_variation_selector(glyph)
-    out.push(tone.modifier())
-    out
+    let zwj_pos: Result<u64, NotFound> = try { glyph.find(ZWJ)? }
+    match zwj_pos {
+        .Ok(pos) => {
+            if pos <= glyph.len() && glyph.is_char_boundary(pos) {
+                let out = strip_variation_selector(glyph[0u64..pos].clone())
+                out.push(tone.modifier())
+                out.push(glyph[pos..glyph.len()].clone())
+                return out
+            }
+            let out = strip_variation_selector(glyph)
+            out.push(tone.modifier())
+            out
+        }
+        .Err(_) => {
+            let out = strip_variation_selector(glyph)
+            out.push(tone.modifier())
+            out
+        }
+    }
 }
 
 priv fn matches_emoji_category(entry: EmojiEntry, recents: [str], category: EmojiCategory) -> bool {
@@ -307,20 +177,85 @@ priv fn matches_emoji_category(entry: EmojiEntry, recents: [str], category: Emoj
             false
         }
         .Smileys => entry.category is .Smileys,
-        .Gestures => entry.category is .Gestures,
-        .Objects => entry.category is .Objects,
+        .People => entry.category is .People,
         .Nature => entry.category is .Nature,
+        .Food => entry.category is .Food,
+        .Travel => entry.category is .Travel,
+        .Activities => entry.category is .Activities,
+        .Objects => entry.category is .Objects,
         .Symbols => entry.category is .Symbols,
+        .Flags => entry.category is .Flags,
     }
 }
 
-priv fn contains_index(xs: [u64], value: u64) -> bool {
-    for x in xs {
-        if x == value {
+priv fn contains_index_prefix(xs: [u64], limit: u64, value: u64) -> bool {
+    let n = if limit < xs.len() { limit } else { xs.len() }
+    for i in 0u64..n {
+        if xs[i] == value {
             return true
         }
     }
     false
+}
+
+priv fn has_word_prefix(haystack: str, needle: str, spaced_needle: str) -> bool {
+    haystack.starts_with(needle) || haystack.contains(spaced_needle)
+}
+
+priv fn split_query_tokens(q: str) -> (Vec<str>, Vec<str>) {
+    let raw = q.split(" ")
+    let tokens: Vec<str> = []
+    let spaced: Vec<str> = []
+    for tok in move raw {
+        if !tok.is_empty() {
+            spaced.push(" $tok")
+            tokens.push(move tok)
+        }
+    }
+    (tokens, spaced)
+}
+
+priv fn emoji_match_tier(
+    e: EmojiEntry,
+    q: str,
+    spaced_q: str,
+    raw_trimmed: str,
+    tokens: [str],
+    spaced_tokens: [str],
+) -> u8 {
+    if e.glyph == raw_trimmed || e.name == q {
+        return 4u8
+    }
+    if e.name.starts_with(q) {
+        return 3u8
+    }
+    if tokens.len() <= 1u64 {
+        if has_word_prefix(e.name, q, spaced_q) || has_word_prefix(e.keywords, q, spaced_q) {
+            return 2u8
+        }
+        if e.name.contains(q) || e.keywords.contains(q) {
+            return 1u8
+        }
+        return 0u8
+    }
+    let all_in_name = true
+    let all_word = true
+    for i in 0u64..tokens.len() {
+        let tok = tokens[i]
+        let stok = spaced_tokens[i]
+        let in_name_word = has_word_prefix(e.name, tok, stok)
+        if !in_name_word {
+            all_in_name = false
+        }
+        let in_word = in_name_word || has_word_prefix(e.keywords, tok, stok)
+        if !in_word {
+            all_word = false
+            if !e.name.contains(tok) && !e.keywords.contains(tok) {
+                return 0u8
+            }
+        }
+    }
+    if all_in_name { 3u8 } else if all_word { 2u8 } else { 1u8 }
 }
 
 pub fn search_emoji(
@@ -331,13 +266,13 @@ pub fn search_emoji(
 ) -> Vec<u64> {
     let q = fold_query(query)
     if q.is_empty() {
-        let out: Vec<u64> = []
+        let out: Vec<u64> = Vec.with_capacity(if category is .All { entries.len() } else { 64u64 })
         if category is .All || category is .Recent {
             for r in recents {
                 for i in 0u64..entries.len() {
                     if entries[i].glyph == r
                         && matches_emoji_category(entries[i], recents, category)
-                        && !contains_index(out.view_of(), i)
+                        && !contains_index_prefix(out.view_of(), out.len(), i)
                     {
                         out.push(i)
                         break
@@ -345,10 +280,11 @@ pub fn search_emoji(
                 }
             }
         }
+        let recent_count = out.len()
         if !(category is .Recent) {
             for i in 0u64..entries.len() {
                 if matches_emoji_category(entries[i], recents, category)
-                    && !contains_index(out.view_of(), i)
+                    && (recent_count == 0u64 || !contains_index_prefix(out.view_of(), recent_count, i))
                 {
                     out.push(i)
                 }
@@ -357,22 +293,37 @@ pub fn search_emoji(
         return out
     }
 
+    let exact_hits: Vec<u64> = []
     let prefix_hits: Vec<u64> = []
+    let word_hits: Vec<u64> = []
     let sub_hits: Vec<u64> = []
     let raw_trimmed = query.trim()
+    let spaced_q = " $q"
+    let (tokens, spaced_tokens) = split_query_tokens(q)
     for i in 0u64..entries.len() {
         let e = entries[i]
         if !matches_emoji_category(e, recents, category) {
             continue
         }
-        if e.name.starts_with(q) || e.keywords.starts_with(q) || e.glyph == raw_trimmed {
+        let tier = emoji_match_tier(e, q, spaced_q, raw_trimmed, tokens.view_of(), spaced_tokens.view_of())
+        if tier == 4u8 {
+            exact_hits.push(i)
+        } else if tier == 3u8 {
             prefix_hits.push(i)
-        } else if e.name.contains(q) || e.keywords.contains(q) {
+        } else if tier == 2u8 {
+            word_hits.push(i)
+        } else if tier == 1u8 {
             sub_hits.push(i)
         }
     }
-    for idx in sub_hits {
-        prefix_hits.push(idx)
+    for idx in prefix_hits {
+        exact_hits.push(idx)
     }
-    prefix_hits
+    for idx in word_hits {
+        exact_hits.push(idx)
+    }
+    for idx in sub_hits {
+        exact_hits.push(idx)
+    }
+    exact_hits
 }

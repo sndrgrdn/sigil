@@ -932,7 +932,12 @@ priv fn sigil_on(
     move cmds: ui.Cmds<sigil.core.Input>,
 ) -> ui.Cmds<sigil.core.Input> {
     if input is .ScrollList { dy_16 } {
-        let _ = s.list.scroll_by(dy_16.to_f32() / 16.0)
+        let delta = dy_16.to_f32() / 16.0
+        if s.launcher.screen is .EmojiPicker {
+            let _ = s.emoji_list.scroll_by(delta)
+        } else {
+            let _ = s.list.scroll_by(delta)
+        }
         return move cmds
     }
     if input is .PanelDrag { phase } {
